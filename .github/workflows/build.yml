@@ -59,7 +59,7 @@ jobs:
           cp driver/RELEASE_README.md "$prefix/README.md"
           tar -C "$RUNNER_TEMP" -czf "sigrok-tiepie-hs5-${{ matrix.name }}.tar.gz" sigrok-tiepie-hs5
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sigrok-tiepie-hs5-${{ matrix.name }}
           path: sigrok-tiepie-hs5-${{ matrix.name }}.tar.gz
