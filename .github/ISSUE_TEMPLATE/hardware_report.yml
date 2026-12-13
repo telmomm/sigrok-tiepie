@@ -1,0 +1,46 @@
+name: Hardware report
+description: Report results with your instrument, or request support for another TiePie model.
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports from other HS5 variants and other TiePie instruments help
+        extend the driver. **Do not post firmware, raw USB captures or serial
+        numbers here**; if recordings are needed we will arrange a private
+        exchange.
+  - type: input
+    id: model
+    attributes:
+      label: Instrument model (from the label or the TiePie SDK)
+      placeholder: Handyscope HS5-540XMS
+    validations:
+      required: true
+  - type: input
+    id: usbid
+    attributes:
+      label: USB vendor:product ID
+      placeholder: 0e36:001b
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Detected and opened (sigrok-cli --show works)
+        - Detected but open fails
+        - Not detected
+        - Not tried with the driver yet (descriptor only)
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Descriptor / probe output
+      description: "`examples/macos/hs5-usb-probe` on macOS or `lsusb -v -d 0e36:` on Linux."
+      render: text
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes

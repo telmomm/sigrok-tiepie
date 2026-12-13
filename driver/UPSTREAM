@@ -1,0 +1,7 @@
+# Pinned upstream commits the driver patches apply to (sourced by build.sh).
+# libsigrok upstream (sigrok.org and the GitHub mirror) was at this commit
+# on 2026-12-13.
+LIBSIGROK_URL=https://github.com/sigrokproject/libsigrok.git
+LIBSIGROK_COMMIT=0bc2487778e660f4d3116729b6f4aee2b1996bb0
+SIGROK_CLI_URL=https://github.com/sigrokproject/sigrok-cli.git
+SIGROK_CLI_COMMIT=f44dd91347e7ac797cefc23162b9fcf0b7329f1f

@@ -1,0 +1,15 @@
+.DS_Store
+/build/
+/dist/
+/examples/linux/hs5-sdk-probe
+/examples/linux/hs5-sdk-block
+/examples/linux/hs5-sdk-experiment
+/examples/macos/hs5-usb-probe
+/hs5-usb-traces/
+/examples/macos/hs5-usb-replay
+/examples/macos/hs5-iousb-replay
+/examples/macos/hs5-fx2-load
+*.fw
+*.replay
+__pycache__/
+/site/

@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software or its findings, please cite it as below."
+title: "sigrok-tiepie: open-source sigrok support for the TiePie Handyscope HS5"
+type: software
+authors:
+  - family-names: Miguel-Medina
+    given-names: Telmo
+    email: tmiguel@ubu.es
+    affiliation: "Universidad de Burgos"
+repository-code: "https://github.com/telmomm/sigrok-tiepie"
+url: "https://telmomm.github.io/sigrok-tiepie/"
+license: GPL-3.0-or-later
+keywords:
+  - sigrok
+  - libsigrok
+  - PulseView
+  - oscilloscope
+  - TiePie
+  - Handyscope HS5
+  - macOS
+  - USB

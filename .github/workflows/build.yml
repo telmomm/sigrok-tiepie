@@ -1,0 +1,84 @@
+name: build
+
+# Builds libsigrok + sigrok-cli with the tiepie-hs5 driver patches on macOS
+# (Apple Silicon) and Linux, runs the repository tests, and publishes the
+# binaries as a release when a v* tag is pushed.
+#
+# TiePie firmware is never part of the build or the release: users extract it
+# from their own SDK copy with research/tiepie_sdk_fw_extract.py.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: macos-arm64
+          - os: ubuntu-24.04
+            name: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install automake autoconf-archive libtool pkgconf glib libzip libusb
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential \
+            autoconf autoconf-archive automake libtool pkg-config \
+            libglib2.0-dev libzip-dev libusb-1.0-0-dev
+
+      - name: Python tests
+        run: python3 -m unittest discover -s tests/functional -p 'test_*.py' -v
+
+      - name: macOS USB tools
+        if: runner.os == 'macOS'
+        run: make -C examples/macos
+
+      - name: Build libsigrok + sigrok-cli with tiepie-hs5
+        run: driver/build.sh "$RUNNER_TEMP/sigrok-tiepie-hs5"
+
+      - name: Package
+        run: |
+          prefix="$RUNNER_TEMP/sigrok-tiepie-hs5"
+          cp driver/RELEASE_README.md "$prefix/README.md"
+          tar -C "$RUNNER_TEMP" -czf "sigrok-tiepie-hs5-${{ matrix.name }}.tar.gz" sigrok-tiepie-hs5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sigrok-tiepie-hs5-${{ matrix.name }}
+          path: sigrok-tiepie-hs5-${{ matrix.name }}.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes \
+            --title "$GITHUB_REF_NAME (experimental)"

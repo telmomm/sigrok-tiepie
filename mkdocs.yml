@@ -1,0 +1,59 @@
+site_name: sigrok-tiepie
+site_description: Open-source sigrok / PulseView support for the TiePie Handyscope HS5, with native macOS support.
+site_author: Telmo Miguel-Medina
+site_url: https://telmomm.github.io/sigrok-tiepie/
+repo_url: https://github.com/telmomm/sigrok-tiepie
+repo_name: telmomm/sigrok-tiepie
+edit_uri: edit/main/docs/
+copyright: © 2026 Telmo Miguel-Medina and contributors · GPL-3.0-or-later · Not affiliated with TiePie engineering
+
+docs_dir: docs
+hooks:
+  - .github/mkdocs/github_links.py
+
+theme:
+  name: material
+  icon:
+    logo: material/sine-wave
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: teal
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: teal
+      toggle: {icon: material/weather-sunny, name: Light mode}
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - content.tabs.link
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed: {alternate_style: true}
+
+nav:
+  - Home: index.md
+  - User guide:
+      - Getting started: getting-started.md
+      - Hardware support: hardware-support.md
+      - Firmware: firmware.md
+      - Function generator: generator.md
+      - Project status: status.md
+  - Reference:
+      - USB protocol: USB_PROTOCOL.md
+      - Linux SDK setup (ES): LINUX_SETUP.md
+      - Linux USB capture (ES): LINUX_USB_CAPTURE.md
+  - Contributing: https://github.com/telmomm/sigrok-tiepie/blob/main/CONTRIBUTING.md
+  - Changelog: https://github.com/telmomm/sigrok-tiepie/blob/main/CHANGELOG.md
