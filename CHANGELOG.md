@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- SmuView for TiePie (`smuview/`): patches for SmuView with a scope screen
+  (latest record of each channel against the time from the trigger,
+  Run / Single / Stop, autoscale, Vpp / mean / RMS / frequency), a generator
+  control view, sample rate and record length controls, and the
+  `DutyCycle` and `LimitSamples` config keys; SmuScript string options now
+  reach the driver and update the controls; `smuview/build.sh` and
+  `smuview/run.sh`. Tested on macOS with the HS5.
+- `tiepie-hs5`: settings changed during a running acquisition (range,
+  coupling, generator, trigger, record length) are applied before the next
+  record; the numeric options list their limits.
 - `tiepie-hs5`: two-channel block acquisition scaled to volts at 100 MHz / n
   (1 kS/s – 100 MS/s); ranges 0.2 – 80 V and AC/DC coupling per channel;
   record length 16 – 16,000,000 samples; edge trigger (rising, falling,

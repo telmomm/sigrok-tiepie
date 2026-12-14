@@ -1,0 +1,114 @@
+From 109fd75455d3afa8a961bdf8304f4299ed60eaa5 Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:12:28 +0100
+Subject: [PATCH 1/3] Add the DutyCycle and LimitSamples config keys
+
+LimitSamples takes the (min, max) list of scope drivers as the limits of
+a spin box. SmuScript string configs are now sent as 's' variants;
+std::string gave 'ay', which drivers reject.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/data/properties/uint64property.cpp | 11 +++++++++++
+ src/devices/deviceenums.hpp            |  4 ++++
+ src/devices/deviceutil.cpp             |  2 ++
+ src/devices/deviceutil.hpp             |  2 ++
+ src/python/bindings.cpp                |  3 ++-
+ src/python/bindingsenums.cpp           |  4 ++++
+ 6 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/src/data/properties/uint64property.cpp b/src/data/properties/uint64property.cpp
+index 302af74..dccc286 100644
+--- a/src/data/properties/uint64property.cpp
++++ b/src/data/properties/uint64property.cpp
+@@ -140,6 +140,17 @@ bool UInt64Property::list_config()
+ 			return false;
+ 		}
+ 	}
++	else if (config_key_ == devices::ConfigKey::LimitSamples) {
++		// Drivers list the record length as a (min, max) tuple.
++		Glib::VariantIter iter(gvar);
++		if (iter.next_value(gvar))
++			min_ = Glib::VariantBase::cast_dynamic
++				<Glib::Variant<guint64>>(gvar).get();
++		if (iter.next_value(gvar))
++			max_ = Glib::VariantBase::cast_dynamic
++				<Glib::Variant<guint64>>(gvar).get();
++		step_ = 1;
++	}
+ 	else if (config_key_ == devices::ConfigKey::SampleInterval) {
+ 		// TODO: *data = std_gvar_tuple_array(ARRAY_AND_SIZE(kecheng_kc_330b_sample_intervals));
+ 		Glib::VariantIter iter(gvar);
+diff --git a/src/devices/deviceenums.hpp b/src/devices/deviceenums.hpp
+index 2a88157..ea058c6 100644
+--- a/src/devices/deviceenums.hpp
++++ b/src/devices/deviceenums.hpp
+@@ -268,6 +268,10 @@ enum class ConfigKey
+ 	DeviceMode,
+ 	/** Self test mode. */
+ 	TestMode,
++	/** Duty cycle of a generator output, in percent. */
++	DutyCycle,
++	/** Number of samples to acquire (record length of a scope). */
++	LimitSamples,
+ 	/** Unknown config key. */
+ 	Unknown,
+ };
+diff --git a/src/devices/deviceutil.cpp b/src/devices/deviceutil.cpp
+index b52b51b..d7baa66 100644
+--- a/src/devices/deviceutil.cpp
++++ b/src/devices/deviceutil.cpp
+@@ -142,6 +142,8 @@ static const std::vector<ConfigKeyMapping> config_key_map = {
+ 	{ ConfigKey::DataLog,                          sigrok::ConfigKey::DATALOG,                            "Data Log" },
+ 	{ ConfigKey::DeviceMode,                       sigrok::ConfigKey::DEVICE_MODE,                        "Device Mode" },
+ 	{ ConfigKey::TestMode,                         sigrok::ConfigKey::TEST_MODE,                          "Test Mode" },
++	{ ConfigKey::DutyCycle,                        sigrok::ConfigKey::DUTY_CYCLE,                         "Duty Cycle" },
++	{ ConfigKey::LimitSamples,                     sigrok::ConfigKey::LIMIT_SAMPLES,                      "Record Length" },
+ 	{ ConfigKey::Unknown,                          nullptr,                                               "Unknown" },
+ };
+ 
+diff --git a/src/devices/deviceutil.hpp b/src/devices/deviceutil.hpp
+index 3b443af..b95f3ce 100644
+--- a/src/devices/deviceutil.hpp
++++ b/src/devices/deviceutil.hpp
+@@ -148,6 +148,8 @@ map<ConfigKey, data::Unit> config_key_unit_map = {
+ 	{ ConfigKey::DataLog, data::Unit::Boolean },
+ 	{ ConfigKey::DeviceMode, data::Unit::Unitless },
+ 	{ ConfigKey::TestMode, data::Unit::Unitless },
++	{ ConfigKey::DutyCycle, data::Unit::Percentage },
++	{ ConfigKey::LimitSamples, data::Unit::Unitless },
+ };
+ 
+ } // namespace
+diff --git a/src/python/bindings.cpp b/src/python/bindings.cpp
+index 628813e..553cceb 100644
+--- a/src/python/bindings.cpp
++++ b/src/python/bindings.cpp
+@@ -429,7 +429,8 @@ void init_Configurable(py::module &module)
+ 		"    The float value to set.");
+ 	py_configurable.def("set_config",
+ 		[](const sv::devices::Configurable &self, sv::devices::ConfigKey config_key, std::string value) {
+-			self.config_interface()->set_config(config_key, value);
++			// Glib::ustring gives a variant of type 's'; std::string gives 'ay'.
++			self.config_interface()->set_config(config_key, Glib::ustring(value));
+ 		},
+ 		py::arg("config_key"), py::arg("value"),
+ 		"Set a string value to the given config key.\n\n"
+diff --git a/src/python/bindingsenums.cpp b/src/python/bindingsenums.cpp
+index 96ebef5..f83c873 100644
+--- a/src/python/bindingsenums.cpp
++++ b/src/python/bindingsenums.cpp
+@@ -216,6 +216,10 @@ void init_Enums(py::module &module)
+ 	module.attr("__pdoc__")["ConfigKey.DeviceMode"] = "Device mode for multi-function devices.";
+ 	py_config_key.value("TestMode", sv::devices::ConfigKey::TestMode);
+ 	module.attr("__pdoc__")["ConfigKey.TestMode"] = "Self test mode.";
++	py_config_key.value("DutyCycle", sv::devices::ConfigKey::DutyCycle);
++	module.attr("__pdoc__")["ConfigKey.DutyCycle"] = "Duty cycle of a generator output, in percent.";
++	py_config_key.value("LimitSamples", sv::devices::ConfigKey::LimitSamples);
++	module.attr("__pdoc__")["ConfigKey.LimitSamples"] = "Record length of a scope, in samples.";
+ 	py_config_key.value("Unknown", sv::devices::ConfigKey::Unknown);
+ 	module.attr("__pdoc__")["ConfigKey.Unknown"] = "Unknown config key.";
+ 	py_config_key.def_static("get_data_type", &sv::devices::deviceutil::get_data_type_for_config_key,
+-- 
+2.49.0
+

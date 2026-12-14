@@ -1,7 +1,7 @@
 # sigrok-tiepie
 
-Open-source [sigrok](https://sigrok.org) / PulseView support for the
-**TiePie Handyscope HS5** USB oscilloscope, with native **macOS** as the
+Open-source [sigrok](https://sigrok.org) support for the
+**TiePie Handyscope HS5** USB oscilloscope and a [SmuView](smuview.md) GUI, with native **macOS** as the
 primary target and Linux as the reference platform.
 
 TiePie publishes its `libtiepie-hw` SDK for Windows and Linux only. This
@@ -26,12 +26,15 @@ project provides two `libsigrok` drivers:
 | Drivers | `tiepie-hs5` and `tiepie-sdk`, a patch series for libsigrok ([source](https://github.com/telmomm/sigrok-tiepie/tree/main/driver)) |
 | Firmware | Extracted by you from TiePie's public Linux SDK ([how](firmware.md)) |
 | Generator (AWG) | Supported by both drivers ([details](generator.md)) |
+| GUI | Patched SmuView: scope screen and generator controls ([details](smuview.md)) |
 | License | GPL-3.0-or-later |
 
 ## Where to go next
 
 - **[Getting started](getting-started.md)** — build or download, extract
   firmware, run `sigrok-cli`.
+- **[SmuView](smuview.md)** — capture and drive the generator from a
+  window.
 - **[Hardware support](hardware-support.md)** — HS5 only, or the whole HS
   range?
 - **[Project status](status.md)** — what works, what is missing, what comes
@@ -43,7 +46,7 @@ project provides two `libsigrok` drivers:
 ## How it works
 
 ```text
- PulseView / sigrok-cli
+ SmuView / sigrok-cli
           │
       libsigrok ── tiepie-hs5 driver
           │            │  1. FX2 8051 firmware   → vendor request 0xA0

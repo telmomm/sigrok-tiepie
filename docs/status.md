@@ -22,6 +22,7 @@ The project provides two libsigrok drivers:
 | Resolution | 14-bit only | ✅ 8/12/14/16-bit |
 | Built-in generator | ✅ sine, square, triangle, ramps, DC, noise; 0.01 Hz – 30 MHz, amplitude, offset, duty cycle | ✅ waveform, frequency, amplitude, offset, duty cycle |
 | Other TiePie models | ❌ | ✅ in principle |
+| GUI | ✅ SmuView (patched), tested on macOS | 🟡 SmuView, untested |
 | PulseView | Not covered by this repository | Not covered by this repository |
 | Upstream sigrok submission | ⏳ after per-unit calibration | Unlikely (depends on a proprietary library) |
 

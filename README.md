@@ -2,7 +2,7 @@
 
 # sigrok-tiepie
 
-**Open-source [sigrok](https://sigrok.org) / PulseView support for the TiePie Handyscope HS5 USB oscilloscope — with native macOS as the primary goal.**
+**Open-source [sigrok](https://sigrok.org) support for the TiePie Handyscope HS5 USB oscilloscope, with a SmuView GUI — native macOS as the primary goal.**
 
 [![Build](https://github.com/telmomm/sigrok-tiepie/actions/workflows/build.yml/badge.svg)](https://github.com/telmomm/sigrok-tiepie/actions/workflows/build.yml)
 [![Docs](https://github.com/telmomm/sigrok-tiepie/actions/workflows/docs.yml/badge.svg)](https://telmomm.github.io/sigrok-tiepie/)
@@ -24,8 +24,8 @@
 TiePie publishes its `libtiepie-hw` SDK for Windows and Linux only, so the
 Handyscope HS5 cannot be used natively on macOS. This project adds an
 independent, upstream-quality `libsigrok` driver so the HS5 works in
-**PulseView** and **sigrok-cli** on macOS and Linux, without TiePie software
-running.
+**sigrok-cli** and in a patched **SmuView** (scope screen and generator
+controls) on macOS and Linux, without TiePie software running.
 
 > [!WARNING]
 > **Experimental.** The native `tiepie-hs5` driver supports ranges, coupling,
@@ -47,6 +47,11 @@ running.
   to 16 M samples, edge trigger with pre-trigger, and the built-in generator
   (0.01 Hz–30 MHz, up to 24 Vpp, ±12 V offset). Every range matches TiePie's
   SDK within 0.4 %; the trigger lands on the first sample past the level.
+- **SmuView for TiePie** (macOS): a patched [SmuView](https://github.com/knarfS/smuview)
+  with a scope screen (Run / Single / Stop, trigger marker, Vpp / RMS /
+  frequency) and controls for the generator, trigger, sample rate, record
+  length and ranges. It captures and generates from one window
+  ([docs](https://telmomm.github.io/sigrok-tiepie/smuview/)).
 - **`tiepie-sdk` driver** (Linux and Windows): every TiePie oscilloscope
   supported by TiePie's `libtiepie-hw` library, loaded at run time.
 - **No proprietary code or firmware in this repository**: users extract the
@@ -69,6 +74,7 @@ running.
 | Resolution | 14-bit (⏳ 8/12/16-bit modes) | ✅ |
 | Generator | ✅ sine, square, triangle, ramps, DC, noise; 0.01 Hz – 30 MHz, amplitude, offset, duty cycle | ✅ sine, square, triangle, DC, noise; amplitude, offset, duty cycle |
 | Other TiePie models | ❌ | ✅ in principle (anything the SDK supports) |
+| GUI | ✅ SmuView (patched, in [`smuview/`](smuview/)), tested on macOS | 🟡 SmuView, untested |
 
 Pending for the native driver: per-unit calibration (the device's
 calibration block is not decoded), the interleaved 200/500 MS/s modes and the
@@ -119,6 +125,13 @@ build/prefix/bin/sigrok-cli -d tiepie-hs5 \
   --frames 1 -O csv -o capture.csv
 ```
 
+For a GUI, build the patched SmuView and start it with the HS5 connected:
+
+```sh
+brew install glibmm@2.66 libsigc++@2 cmake qt@5 qwt-qt5 boost python@3.12
+smuview/build.sh && smuview/run.sh
+```
+
 Prebuilt archives for macOS (arm64) and Linux (x86-64) are attached to
 [releases](https://github.com/telmomm/sigrok-tiepie/releases); they never
 include firmware. Full instructions:
@@ -129,6 +142,7 @@ include firmware. Full instructions:
 | Path | Contents |
 |---|---|
 | [`driver/`](driver/) | The `tiepie-hs5` and `tiepie-sdk` libsigrok drivers as a patch series, pinned upstream commits and `build.sh` |
+| [`smuview/`](smuview/) | SmuView patch series (scope screen, generator controls), pinned commit, `build.sh` and `run.sh` |
 | [`docs/`](docs/) | Documentation site (GitHub Pages) and USB protocol notes |
 | [`research/`](research/) | Evidence records and analysis tools: trace export/replay, libusb recorder, sample decoder, firmware extraction |
 | [`examples/macos/`](examples/macos/) | macOS USB tools: descriptor probe, FX2 firmware loader, replay |
@@ -138,7 +152,7 @@ include firmware. Full instructions:
 ## How it works
 
 ```text
-PulseView / sigrok-cli
+SmuView / sigrok-cli
         │
     libsigrok ── tiepie-hs5 driver
         │            ├─ uploads FX2 8051 firmware (EZ-USB 0xA0 loader)

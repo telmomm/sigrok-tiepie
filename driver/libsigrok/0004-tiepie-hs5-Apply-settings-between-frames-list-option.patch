@@ -1,0 +1,233 @@
+From 8717c713ba92a887b999c5d991008f48732a7751 Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:12:28 +0100
+Subject: [PATCH 4/4] tiepie-hs5: Apply settings between frames, list option
+ limits
+
+Front ends such as SmuView keep the acquisition running and change
+options while it runs. Snapshot the record settings at arm time, apply
+front-end and generator changes in the session thread before each arm,
+and re-arm when a setting changes while waiting for a trigger.
+
+List (min, max, step) for the double options, so that front ends can
+build spin boxes with the right limits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hardware/tiepie-hs5/api.c      | 46 ++++++++++++++++++++++++------
+ src/hardware/tiepie-hs5/protocol.c | 39 ++++++++++++++++++++++---
+ src/hardware/tiepie-hs5/protocol.h |  6 ++++
+ 3 files changed, 79 insertions(+), 12 deletions(-)
+
+diff --git a/src/hardware/tiepie-hs5/api.c b/src/hardware/tiepie-hs5/api.c
+index a3e67c2a..dd8d2795 100644
+--- a/src/hardware/tiepie-hs5/api.c
++++ b/src/hardware/tiepie-hs5/api.c
+@@ -35,17 +35,17 @@ static const uint32_t devopts[] = {
+ 	SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ 	SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ 	SR_CONF_LIMIT_FRAMES | SR_CONF_GET | SR_CONF_SET,
+-	SR_CONF_HORIZ_TRIGGERPOS | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_HORIZ_TRIGGERPOS | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ 	SR_CONF_TRIGGER_SOURCE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ 	SR_CONF_TRIGGER_SLOPE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+-	SR_CONF_TRIGGER_LEVEL | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_TRIGGER_LEVEL | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ 	/* Built-in generator. */
+ 	SR_CONF_ENABLED | SR_CONF_GET | SR_CONF_SET,
+ 	SR_CONF_PATTERN_MODE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+-	SR_CONF_OUTPUT_FREQUENCY | SR_CONF_GET | SR_CONF_SET,
+-	SR_CONF_AMPLITUDE | SR_CONF_GET | SR_CONF_SET,
+-	SR_CONF_OFFSET | SR_CONF_GET | SR_CONF_SET,
+-	SR_CONF_DUTY_CYCLE | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_OUTPUT_FREQUENCY | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_AMPLITUDE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_OFFSET | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_DUTY_CYCLE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+ };
+ 
+ static const uint32_t devopts_cg[] = {
+@@ -440,12 +440,14 @@ static int config_set(uint32_t key, GVariant *data,
+ 			}
+ 			devc->range[idx] = i;
+ 			devc->frontend_dirty = TRUE;
++			devc->rearm = TRUE;
+ 			return SR_OK;
+ 		case SR_CONF_COUPLING:
+ 			if ((i = std_str_idx(data, ARRAY_AND_SIZE(couplings))) < 0)
+ 				return SR_ERR_ARG;
+ 			devc->ac[idx] = i == 1;
+ 			devc->frontend_dirty = TRUE;
++			devc->rearm = TRUE;
+ 			return SR_OK;
+ 		default:
+ 			return SR_ERR_NA;
+@@ -543,6 +545,9 @@ static int config_set(uint32_t key, GVariant *data,
+ 	default:
+ 		return SR_ERR_NA;
+ 	}
++	/* A running acquisition picks the change up at the next arm. */
++	if (key != SR_CONF_LIMIT_FRAMES)
++		devc->rearm = TRUE;
+ 
+ 	return SR_OK;
+ }
+@@ -593,6 +598,28 @@ static int config_list(uint32_t key, GVariant **data,
+ 	case SR_CONF_PATTERN_MODE:
+ 		*data = g_variant_new_strv(ARRAY_AND_SIZE(awg_waveforms));
+ 		break;
++	/* Limits as (min, max, step), for front ends that build spin boxes. */
++	case SR_CONF_HORIZ_TRIGGERPOS:
++		*data = std_gvar_min_max_step(0, 1, 0.01);
++		break;
++	case SR_CONF_TRIGGER_LEVEL:
++		*data = std_gvar_min_max_step(-tiepie_hs5_ranges[NUM_RANGES - 1],
++			tiepie_hs5_ranges[NUM_RANGES - 1], 0.001);
++		break;
++	case SR_CONF_OUTPUT_FREQUENCY:
++		*data = std_gvar_min_max_step(AWG_MIN_FREQUENCY,
++			AWG_MAX_FREQUENCY, 0.01);
++		break;
++	case SR_CONF_AMPLITUDE:
++		*data = std_gvar_min_max_step(0, AWG_MAX_VPP, 0.001);
++		break;
++	case SR_CONF_OFFSET:
++		*data = std_gvar_min_max_step(-AWG_MAX_OFFSET, AWG_MAX_OFFSET,
++			0.001);
++		break;
++	case SR_CONF_DUTY_CYCLE:
++		*data = std_gvar_min_max_step(1, 99, 0.1);
++		break;
+ 	default:
+ 		return SR_ERR_NA;
+ 	}
+@@ -606,9 +633,12 @@ static int dev_acquisition_start(const struct sr_dev_inst *sdi)
+ 	int ret;
+ 
+ 	if (!devc->configured) {
+-		if ((ret = tiepie_hs5_setup(sdi)) != SR_OK)
+-			return ret;
++		/* Set first: a change made meanwhile clears it again. */
+ 		devc->configured = TRUE;
++		if ((ret = tiepie_hs5_setup(sdi)) != SR_OK) {
++			devc->configured = FALSE;
++			return ret;
++		}
+ 	} else if (devc->frontend_dirty) {
+ 		if ((ret = tiepie_hs5_frontend(sdi)) != SR_OK)
+ 			return ret;
+diff --git a/src/hardware/tiepie-hs5/protocol.c b/src/hardware/tiepie-hs5/protocol.c
+index c718aeec..d1e5962c 100644
+--- a/src/hardware/tiepie-hs5/protocol.c
++++ b/src/hardware/tiepie-hs5/protocol.c
+@@ -609,6 +609,9 @@ SR_PRIV int tiepie_hs5_frontend(const struct sr_dev_inst *sdi)
+ 	uint8_t w;
+ 	int ch, r;
+ 
++	/* Cleared first: a change made meanwhile is applied next time. */
++	devc->frontend_dirty = FALSE;
++
+ 	for (ch = 0; ch < NUM_CHANNELS; ch++) {
+ 		r = devc->range[ch];
+ 		w = frontend_word(devc, ch);
+@@ -622,7 +625,6 @@ SR_PRIV int tiepie_hs5_frontend(const struct sr_dev_inst *sdi)
+ 			tiepie_hs5_ranges[r], devc->ac[ch] ? "AC" : "DC");
+ 	}
+ 	CHECK(spi_write(sdi, spi, sizeof(spi)));
+-	devc->frontend_dirty = FALSE;
+ 
+ 	return SR_OK;
+ }
+@@ -1064,6 +1066,11 @@ static int arm(const struct sr_dev_inst *sdi)
+ 	}
+ 
+ 	devc->ring_words = words;
++	devc->rec_samples = n;
++	devc->rec_pre = pre;
++	devc->rec_trigger_source = devc->trigger_source;
++	for (ch = 0; ch < NUM_CHANNELS; ch++)
++		devc->rec_scale[ch] = volts_per_count(devc, ch);
+ 	WL32(&cmd[2], (uint32_t)(ADC_BASE_CLOCK / devc->samplerate - 1));
+ 	WL32(&cmd[10], n - pre + ARM_POST_EXTRA);
+ 	for (ch = 0; ch < NUM_CHANNELS; ch++)
+@@ -1106,7 +1113,7 @@ static void send_samples(const struct sr_dev_inst *sdi, struct sr_channel *ch,
+ 	struct sr_analog_encoding encoding;
+ 	struct sr_analog_meaning meaning;
+ 	struct sr_analog_spec spec;
+-	double scale = volts_per_count(devc, ch->index);
++	double scale = devc->rec_scale[ch->index];
+ 	int digits = (int)ceil(-log10(scale));
+ 	uint32_t i, n, word = first;
+ 	float *volts;
+@@ -1143,7 +1150,7 @@ static int read_record(const struct sr_dev_inst *sdi)
+ 	struct dev_context *devc = sdi->priv;
+ 	const uint32_t words = devc->ring_words;
+ 	const size_t len = (size_t)words * 2;
+-	uint32_t n = devc->limit_samples, pre = pretrigger_samples(devc);
++	uint32_t n = devc->rec_samples, pre = devc->rec_pre;
+ 	uint32_t status, ptr, trig, avail, valid_pre, first;
+ 	uint8_t buf[4], source;
+ 	gboolean event, first_lap;
+@@ -1189,7 +1196,7 @@ static int read_record(const struct sr_dev_inst *sdi)
+ 			send_samples(sdi, ch, devc->record + ch->index * len,
+ 				first, valid_pre);
+ 	}
+-	if (devc->trigger_source && event) {
++	if (devc->rec_trigger_source && event) {
+ 		packet.type = SR_DF_TRIGGER;
+ 		packet.payload = NULL;
+ 		sr_session_send(sdi, &packet);
+@@ -1218,7 +1225,31 @@ SR_PRIV int tiepie_hs5_receive_data(int fd, int revents, void *cb_data)
+ 	if (!sdi || !(devc = sdi->priv) || !devc->acquiring)
+ 		return TRUE;
+ 
++	/* Settings changed while waiting: drop this record and arm again. */
++	if (devc->armed && devc->rearm) {
++		sr_dbg("Settings changed, arming again.");
++		devc->armed = FALSE;
++	}
++
+ 	if (!devc->armed) {
++		/*
++		 * Apply what changed since the last record here, in the
++		 * session thread, so that a front end that keeps the
++		 * acquisition running (SmuView) can change everything.
++		 */
++		devc->rearm = FALSE;
++		if (!devc->configured) {
++			/* Set first: a change made meanwhile clears it again. */
++			devc->configured = TRUE;
++			if (tiepie_hs5_awg_stop(sdi) != SR_OK ||
++					tiepie_hs5_setup(sdi) != SR_OK) {
++				devc->configured = FALSE;
++				goto fail;
++			}
++		} else if (devc->frontend_dirty) {
++			if (tiepie_hs5_frontend(sdi) != SR_OK)
++				goto fail;
++		}
+ 		if (arm(sdi) != SR_OK)
+ 			goto fail;
+ 		devc->armed = TRUE;
+diff --git a/src/hardware/tiepie-hs5/protocol.h b/src/hardware/tiepie-hs5/protocol.h
+index 48bf3553..554bb8ba 100644
+--- a/src/hardware/tiepie-hs5/protocol.h
++++ b/src/hardware/tiepie-hs5/protocol.h
+@@ -216,8 +216,14 @@ struct dev_context {
+ 	gboolean frontend_dirty;
+ 	gboolean acquiring;
+ 	gboolean armed;
++	gboolean rearm;			/* Settings changed while armed. */
+ 	int64_t arm_deadline;		/* 0 = wait for the trigger forever. */
+ 	uint32_t ring_words;
++	/* Settings of the armed record, as read_record must use them. */
++	uint32_t rec_samples;
++	uint32_t rec_pre;
++	int rec_trigger_source;
++	double rec_scale[NUM_CHANNELS];
+ 	uint8_t *record;
+ 	size_t record_size;
+ 
+-- 
+2.49.0
+

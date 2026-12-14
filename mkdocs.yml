@@ -50,6 +50,7 @@ nav:
       - Hardware support: hardware-support.md
       - Firmware: firmware.md
       - Function generator: generator.md
+      - SmuView: smuview.md
       - Project status: status.md
   - Reference:
       - USB protocol: USB_PROTOCOL.md

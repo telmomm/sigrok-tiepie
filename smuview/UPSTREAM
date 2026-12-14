@@ -1,0 +1,4 @@
+# Pinned SmuView commit the patches in smuview/patches apply to (sourced by
+# smuview/build.sh). SmuView master was at this commit on 2026-12-14.
+SMUVIEW_URL=https://github.com/knarfS/smuview.git
+SMUVIEW_COMMIT=1a98415669b2006f53606e003461e0c4994ee3af
