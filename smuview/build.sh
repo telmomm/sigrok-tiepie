@@ -8,6 +8,9 @@
 # Installs into PREFIX (default: build/smuview-prefix); the program is
 # PREFIX/bin/smuview. See docs/smuview.md for the dependencies.
 #
+# PYTHON_EXECUTABLE selects the Python SmuView embeds (macOS default:
+# Homebrew's python@3.12); WORK sets the work directory.
+#
 # macOS: if the default SDK cannot link (seen with the CLT 27 SDK), set
 # SDKROOT to an older SDK, e.g. .../SDKs/MacOSX15.4.sdk.
 set -eu
@@ -43,7 +46,7 @@ if [ "$(uname -s)" = Darwin ]; then
 		CXXFLAGS_EXTRA="-nostdinc++ -isystem $SDK/usr/include/c++/v1"
 	fi
 	CMAKE_EXTRA="-DCMAKE_PREFIX_PATH=$BREW/opt/qt@5;$BREW/opt/qwt-qt5;$BREW/opt/boost
-		-DPython_EXECUTABLE=$BREW/opt/python@3.12/bin/python3.12"
+		-DPython_EXECUTABLE=${PYTHON_EXECUTABLE:-$BREW/opt/python@3.12/bin/python3.12}"
 fi
 
 fetch libsigrok "$LIBSIGROK_URL" "$LIBSIGROK_COMMIT"

@@ -125,7 +125,10 @@ build/prefix/bin/sigrok-cli -d tiepie-hs5 \
   --frames 1 -O csv -o capture.csv
 ```
 
-For a GUI, build the patched SmuView and start it with the HS5 connected:
+For a GUI on macOS, install `SmuView-…-tiepie-arm64.dmg` from the
+[releases](https://github.com/telmomm/sigrok-tiepie/releases)
+([instructions](https://telmomm.github.io/sigrok-tiepie/smuview/#install-on-macos)),
+or build the patched SmuView and start it with the HS5 connected:
 
 ```sh
 brew install glibmm@2.66 libsigc++@2 cmake qt@5 qwt-qt5 boost python@3.12
@@ -142,7 +145,8 @@ include firmware. Full instructions:
 | Path | Contents |
 |---|---|
 | [`driver/`](driver/) | The `tiepie-hs5` and `tiepie-sdk` libsigrok drivers as a patch series, pinned upstream commits and `build.sh` |
-| [`smuview/`](smuview/) | SmuView patch series (scope screen, generator controls), pinned commit, `build.sh` and `run.sh` |
+| [`smuview/`](smuview/) | SmuView patch series (scope screen, generator controls), pinned commit, `build.sh`, `run.sh` and the macOS installer script (`macos/build_dmg.sh`) |
+| [`upstream/`](upstream/) | Patch series and pull request texts for libsigrok, sigrok-util and SmuView |
 | [`docs/`](docs/) | Documentation site (GitHub Pages) and USB protocol notes |
 | [`research/`](research/) | Evidence records and analysis tools: trace export/replay, libusb recorder, sample decoder, firmware extraction |
 | [`examples/macos/`](examples/macos/) | macOS USB tools: descriptor probe, FX2 firmware loader, replay |

@@ -17,7 +17,37 @@ macOS:
 - **Generator**: output on/off, waveform, frequency, amplitude (Vpp), offset
   and duty cycle. Changes are applied while the scope keeps running.
 
-## Build
+## Install on macOS
+
+The [releases](https://github.com/telmomm/sigrok-tiepie/releases) include
+`SmuView-<version>-tiepie-arm64.dmg` (Apple Silicon). It holds a
+self-contained SmuView.app with libsigrok and Python, but no TiePie
+firmware.
+
+1. Open the DMG and drag **SmuView** to **Applications**.
+2. Extract the two firmware images (see [firmware](firmware.md)) and put
+   them in `~/.local/share/sigrok-firmware`:
+
+    ```sh
+    mkdir -p ~/.local/share/sigrok-firmware
+    cp tiepie-hs5-fx2.fw tiepie-hs5-fpga.bin ~/.local/share/sigrok-firmware/
+    ```
+
+3. The app is signed ad hoc, not by an identified developer, so macOS
+   blocks it the first time. Right-click SmuView.app → **Open**, or allow it
+   in **System Settings → Privacy & Security**. Alternatively run
+   `xattr -dr com.apple.quarantine /Applications/SmuView.app`.
+4. Connect the HS5 and start SmuView. Opened without options, it looks for
+   an HS5 (`-d tiepie-hs5`). Without one, it shows the welcome tab, and
+   other devices can be added from there.
+
+The installer is built with `smuview/macos/build_dmg.sh` (also run by CI
+for releases). The script uses SmuView's own macOS packaging: Python from
+python.org as an embedded framework, `macdeployqt` and ad-hoc signing. It
+copies libraries that `macdeployqt` misses, and fails if the app still
+refers to a library outside the bundle.
+
+## Build from source
 
 The build needs the dependencies of the driver (see
 [getting started](getting-started.md)) plus the SmuView ones. On macOS with

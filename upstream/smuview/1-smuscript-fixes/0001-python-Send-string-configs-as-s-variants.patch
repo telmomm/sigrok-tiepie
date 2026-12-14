@@ -1,0 +1,33 @@
+From 67e3fe15640b187c475732bce7dfbea1785fa739 Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:56:10 +0100
+Subject: [PATCH 1/2] python: Send string configs as 's' variants
+
+Configurable.set_config() with a str value passed a std::string, which
+glibmm turns into a bytestring variant ('ay'). Drivers expect 's' and
+reject it ("Wrong variant type ... expected 's', got 'ay'"), so for
+example the trigger source or pattern mode could not be set from a
+script. Use Glib::ustring, as StringProperty::change_value() does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/python/bindings.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/python/bindings.cpp b/src/python/bindings.cpp
+index 628813e..553cceb 100644
+--- a/src/python/bindings.cpp
++++ b/src/python/bindings.cpp
+@@ -429,7 +429,8 @@ void init_Configurable(py::module &module)
+ 		"    The float value to set.");
+ 	py_configurable.def("set_config",
+ 		[](const sv::devices::Configurable &self, sv::devices::ConfigKey config_key, std::string value) {
+-			self.config_interface()->set_config(config_key, value);
++			// Glib::ustring gives a variant of type 's'; std::string gives 'ay'.
++			self.config_interface()->set_config(config_key, Glib::ustring(value));
+ 		},
+ 		py::arg("config_key"), py::arg("value"),
+ 		"Set a string value to the given config key.\n\n"
+-- 
+2.49.0
+

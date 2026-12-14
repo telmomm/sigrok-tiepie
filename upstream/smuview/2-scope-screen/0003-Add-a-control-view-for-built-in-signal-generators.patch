@@ -1,0 +1,288 @@
+From 057ca062711919781c83730e944c5060de4f963f Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:56:48 +0100
+Subject: [PATCH 3/4] Add a control view for built-in signal generators
+
+Scopes with a function generator (e.g. the TiePie Handyscope HS5) expose
+it with Enabled, PatternMode, OutputFrequency, Amplitude, Offset and
+DutyCycle on the device configurable. GeneratorControlView shows these
+as an output button, a waveform list and spin boxes, and viewhelper adds
+it for oscilloscopes that have these keys.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                        |   1 +
+ src/ui/views/generatorcontrolview.cpp | 121 ++++++++++++++++++++++++++
+ src/ui/views/generatorcontrolview.hpp |  91 +++++++++++++++++++
+ src/ui/views/viewhelper.cpp           |  10 +++
+ 4 files changed, 223 insertions(+)
+ create mode 100644 src/ui/views/generatorcontrolview.cpp
+ create mode 100644 src/ui/views/generatorcontrolview.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0c9cbe9..7bc70bd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -366,6 +366,7 @@ set(smuview_SOURCES
+ 	src/ui/views/genericcontrolview.cpp
+ 	src/ui/views/measurementcontrolview.cpp
+ 	src/ui/views/powerpanelview.cpp
++	src/ui/views/generatorcontrolview.cpp
+ 	src/ui/views/scopehorizontalcontrolview.cpp
+ 	src/ui/views/scopetriggercontrolview.cpp
+ 	src/ui/views/scopeverticalcontrolview.cpp
+diff --git a/src/ui/views/generatorcontrolview.cpp b/src/ui/views/generatorcontrolview.cpp
+new file mode 100644
+index 0000000..bbf552c
+--- /dev/null
++++ b/src/ui/views/generatorcontrolview.cpp
+@@ -0,0 +1,121 @@
++/*
++ * This file is part of the SmuView project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <memory>
++
++#include <QFormLayout>
++#include <QSettings>
++#include <QUuid>
++
++#include "generatorcontrolview.hpp"
++#include "src/session.hpp"
++#include "src/settingsmanager.hpp"
++#include "src/util.hpp"
++#include "src/data/properties/baseproperty.hpp"
++#include "src/devices/basedevice.hpp"
++#include "src/devices/configurable.hpp"
++#include "src/ui/datatypes/boolbutton.hpp"
++#include "src/ui/datatypes/doublespinbox.hpp"
++#include "src/ui/datatypes/stringcombobox.hpp"
++
++using std::shared_ptr;
++using sv::devices::ConfigKey;
++
++namespace sv {
++namespace ui {
++namespace views {
++
++GeneratorControlView::GeneratorControlView(Session &session,
++		shared_ptr<sv::devices::Configurable> configurable,
++		QUuid uuid, QWidget *parent) :
++	BaseView(session, uuid, parent),
++	configurable_(configurable),
++	enable_button_(nullptr),
++	waveform_box_(nullptr),
++	frequency_spin_(nullptr),
++	amplitude_spin_(nullptr),
++	offset_spin_(nullptr),
++	duty_spin_(nullptr)
++{
++	id_ = "generatorcontrol:" + util::format_uuid(uuid_);
++
++	setup_ui();
++}
++
++QString GeneratorControlView::title() const
++{
++	return tr("Generator") + " " + configurable_->display_name();
++}
++
++void GeneratorControlView::setup_ui()
++{
++	QFormLayout *layout = new QFormLayout();
++
++	if (auto prop = configurable_->get_property(ConfigKey::Enabled)) {
++		enable_button_ = new ui::datatypes::BoolButton(prop, true, true);
++		layout->addRow(tr("Output"), enable_button_);
++	}
++	if (auto prop = configurable_->get_property(ConfigKey::PatternMode)) {
++		waveform_box_ = new ui::datatypes::StringComboBox(prop, true, true);
++		layout->addRow(tr("Waveform"), waveform_box_);
++	}
++	if (auto prop = configurable_->get_property(ConfigKey::OutputFrequency)) {
++		frequency_spin_ = new ui::datatypes::DoubleSpinBox(prop, true, true);
++		layout->addRow(tr("Frequency"), frequency_spin_);
++	}
++	if (auto prop = configurable_->get_property(ConfigKey::Amplitude)) {
++		amplitude_spin_ = new ui::datatypes::DoubleSpinBox(prop, true, true);
++		// The sigrok key has no unit; the generator works in volts peak-peak.
++		amplitude_spin_->setSuffix(" Vpp");
++		layout->addRow(tr("Amplitude"), amplitude_spin_);
++	}
++	if (auto prop = configurable_->get_property(ConfigKey::Offset)) {
++		offset_spin_ = new ui::datatypes::DoubleSpinBox(prop, true, true);
++		offset_spin_->setSuffix(" V");
++		layout->addRow(tr("Offset"), offset_spin_);
++	}
++	if (auto prop = configurable_->get_property(ConfigKey::DutyCycle)) {
++		duty_spin_ = new ui::datatypes::DoubleSpinBox(prop, true, true);
++		layout->addRow(tr("Duty cycle"), duty_spin_);
++	}
++
++	this->central_widget_->setLayout(layout);
++}
++
++void GeneratorControlView::save_settings(QSettings &settings,
++	shared_ptr<sv::devices::BaseDevice> origin_device) const
++{
++	BaseView::save_settings(settings, origin_device);
++	SettingsManager::save_configurable(configurable_, settings, origin_device);
++}
++
++GeneratorControlView *GeneratorControlView::init_from_settings(
++	Session &session, QSettings &settings, QUuid uuid,
++	shared_ptr<sv::devices::BaseDevice> origin_device)
++{
++	auto configurable = SettingsManager::restore_configurable(
++		session, settings, origin_device);
++	if (configurable)
++		return new GeneratorControlView(session, configurable, uuid);
++	return nullptr;
++}
++
++} // namespace views
++} // namespace ui
++} // namespace sv
+diff --git a/src/ui/views/generatorcontrolview.hpp b/src/ui/views/generatorcontrolview.hpp
+new file mode 100644
+index 0000000..27aedb4
+--- /dev/null
++++ b/src/ui/views/generatorcontrolview.hpp
+@@ -0,0 +1,91 @@
++/*
++ * This file is part of the SmuView project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef UI_VIEWS_GENERATORCONTROLVIEW_HPP
++#define UI_VIEWS_GENERATORCONTROLVIEW_HPP
++
++#include <memory>
++
++#include <QSettings>
++#include <QUuid>
++
++#include "src/ui/views/baseview.hpp"
++
++using std::shared_ptr;
++
++namespace sv {
++
++class Session;
++
++namespace devices {
++class BaseDevice;
++class Configurable;
++}
++
++namespace ui {
++
++namespace datatypes {
++class BoolButton;
++class DoubleSpinBox;
++class StringComboBox;
++}
++
++namespace views {
++
++/**
++ * Control of a built-in function generator (e.g. of a scope): output on/off,
++ * waveform, frequency, amplitude, offset and duty cycle.
++ */
++class GeneratorControlView : public BaseView
++{
++	Q_OBJECT
++
++public:
++	GeneratorControlView(Session& session,
++		shared_ptr<sv::devices::Configurable> configurable,
++		QUuid uuid = QUuid(),
++		QWidget* parent = nullptr);
++
++	QString title() const override;
++
++	void save_settings(QSettings &settings,
++		shared_ptr<sv::devices::BaseDevice> origin_device = nullptr) const override;
++	static GeneratorControlView *init_from_settings(
++		Session &session, QSettings &settings, QUuid uuid,
++		shared_ptr<sv::devices::BaseDevice> origin_device);
++
++private:
++	shared_ptr<sv::devices::Configurable> configurable_;
++
++	ui::datatypes::BoolButton *enable_button_;
++	ui::datatypes::StringComboBox *waveform_box_;
++	ui::datatypes::DoubleSpinBox *frequency_spin_;
++	ui::datatypes::DoubleSpinBox *amplitude_spin_;
++	ui::datatypes::DoubleSpinBox *offset_spin_;
++	ui::datatypes::DoubleSpinBox *duty_spin_;
++
++	void setup_ui();
++
++};
++
++} // namespace views
++} // namespace ui
++} // namespace sv
++
++#endif // UI_VIEWS_GENERATORCONTROLVIEW_HPP
+diff --git a/src/ui/views/viewhelper.cpp b/src/ui/views/viewhelper.cpp
+index c7f92fe..33a1a38 100644
+--- a/src/ui/views/viewhelper.cpp
++++ b/src/ui/views/viewhelper.cpp
+@@ -35,6 +35,7 @@
+ #include "src/ui/views/dataview.hpp"
+ #include "src/ui/views/baseview.hpp"
+ #include "src/ui/views/democontrolview.hpp"
++#include "src/ui/views/generatorcontrolview.hpp"
+ #include "src/ui/views/genericcontrolview.hpp"
+ #include "src/ui/views/measurementcontrolview.hpp"
+ #include "src/ui/views/powerpanelview.hpp"
+@@ -130,6 +131,15 @@ vector<BaseView *> get_views_for_configurable(Session &session,
+ 		views.push_back(new ScopeHorizontalControlView(session, configurable));
+ 	}
+ 
++	// Built-in function generator of a scope
++	if (is_oscilloscope_device(device_type) &&
++		(configurable->has_set_config(ConfigKey::PatternMode) ||
++		configurable->has_set_config(ConfigKey::OutputFrequency) ||
++		configurable->has_set_config(ConfigKey::Amplitude))) {
++
++		views.push_back(new GeneratorControlView(session, configurable));
++	}
++
+ 	// View for Demo Device
+ 	if (is_demo_device(device_type) &&
+ 		(configurable->has_get_config(ConfigKey::MeasuredQuantity) ||
+-- 
+2.49.0
+

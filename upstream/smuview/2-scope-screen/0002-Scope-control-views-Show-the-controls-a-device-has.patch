@@ -1,0 +1,247 @@
+From 1c84b9270674d6a4e1c9e911dc8c3aeb8e283b0b Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:56:48 +0100
+Subject: [PATCH 2/4] Scope control views: Show the controls a device has
+
+The vertical, horizontal and trigger views added a row for every config
+key, also for keys the device does not have, which then showed as empty
+disabled widgets. Add only the rows of existing keys.
+
+The horizontal view also covers scopes without a timebase: the sample
+rate is selectable when the driver lists it, and the record length
+(LimitSamples) is a spin box. Drivers that list HorizTriggerPos as 0..1
+get it labelled as the pre-trigger fraction instead of seconds.
+
+The vertical view is no longer created for a configurable that only has
+Enabled, such as the device configurable of a scope with a built-in
+generator.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ui/views/scopehorizontalcontrolview.cpp | 59 +++++++++++++++------
+ src/ui/views/scopehorizontalcontrolview.hpp |  2 +
+ src/ui/views/scopetriggercontrolview.cpp    | 13 ++++-
+ src/ui/views/scopeverticalcontrolview.cpp   | 40 ++++++++------
+ src/ui/views/viewhelper.cpp                 |  8 +--
+ 5 files changed, 87 insertions(+), 35 deletions(-)
+
+diff --git a/src/ui/views/scopehorizontalcontrolview.cpp b/src/ui/views/scopehorizontalcontrolview.cpp
+index 2501e84..283fb80 100644
+--- a/src/ui/views/scopehorizontalcontrolview.cpp
++++ b/src/ui/views/scopehorizontalcontrolview.cpp
+@@ -63,34 +63,63 @@ void ScopeHorizontalControlView::setup_ui()
+ {
+ 	QFormLayout *layout = new QFormLayout();
+ 
+-	// Samplerate
+-	samplerate_label_ = new ui::datatypes::UInt64Label(
+-		configurable_->get_property(ConfigKey::Samplerate), true);
+-	layout->addRow(tr("Samplerate"), samplerate_label_);
++	samplerate_label_ = nullptr;
++	samplerate_box_ = nullptr;
++	timebase_box_ = nullptr;
++	record_length_spin_ = nullptr;
++	buffer_size_box_ = nullptr;
++	average_check_ = nullptr;
++	average_count_box_ = nullptr;
++	average_count_spin_ = nullptr;
++
++	// Samplerate: selectable where the device allows it.
++	auto samplerate_prop = configurable_->get_property(ConfigKey::Samplerate);
++	if (samplerate_prop && samplerate_prop->is_setable() &&
++			samplerate_prop->is_listable()) {
++		samplerate_box_ = new ui::datatypes::UInt64ComboBox(
++			samplerate_prop, true, true);
++		layout->addRow(tr("Samplerate"), samplerate_box_);
++	}
++	else if (samplerate_prop) {
++		samplerate_label_ = new ui::datatypes::UInt64Label(
++			samplerate_prop, true);
++		layout->addRow(tr("Samplerate"), samplerate_label_);
++	}
+ 
+ 	// Timebase
+-	timebase_box_ = new ui::datatypes::RationalComboBox(
+-		configurable_->get_property(ConfigKey::TimeBase), true, true);
+-	layout->addRow(tr("Timebase"), timebase_box_);
++	if (auto prop = configurable_->get_property(ConfigKey::TimeBase)) {
++		timebase_box_ = new ui::datatypes::RationalComboBox(prop, true, true);
++		layout->addRow(tr("Timebase"), timebase_box_);
++	}
++
++	// Record length
++	if (auto prop = configurable_->get_property(ConfigKey::LimitSamples)) {
++		record_length_spin_ = new ui::datatypes::UInt64SpinBox(
++			prop, true, true);
++		record_length_spin_->setSuffix(tr(" samples"));
++		layout->addRow(tr("Record length"), record_length_spin_);
++	}
+ 
+ 	// Buffer
+-	buffer_size_box_ = new ui::datatypes::UInt64ComboBox(
+-		configurable_->get_property(ConfigKey::BufferSize), true, true);
+-	layout->addRow(tr("Buffer size"), buffer_size_box_);
++	if (auto prop = configurable_->get_property(ConfigKey::BufferSize)) {
++		buffer_size_box_ = new ui::datatypes::UInt64ComboBox(prop, true, true);
++		layout->addRow(tr("Buffer size"), buffer_size_box_);
++	}
+ 
+ 	// Average mode
+-	average_check_ = new ui::datatypes::BoolCheckBox(
+-		configurable_->get_property(ConfigKey::Averaging), true, true);
+-	layout->addRow(tr("Averaging"), average_check_);
++	if (auto prop = configurable_->get_property(ConfigKey::Averaging)) {
++		average_check_ = new ui::datatypes::BoolCheckBox(prop, true, true);
++		layout->addRow(tr("Averaging"), average_check_);
++	}
+ 
+ 	// Average count
+ 	auto avg_samples_prop = configurable_->get_property(ConfigKey::AvgSamples);
+-	if (avg_samples_prop->is_listable()) {
++	if (avg_samples_prop && avg_samples_prop->is_listable()) {
+ 		average_count_box_ = new ui::datatypes::UInt64ComboBox(
+ 			avg_samples_prop, true, true);
+ 		layout->addRow(tr("Average count"), average_count_box_);
+ 	}
+-	else {
++	else if (avg_samples_prop) {
+ 		average_count_spin_ = new ui::datatypes::UInt64SpinBox(
+ 			avg_samples_prop, true, true);
+ 		layout->addRow(tr("Average count"), average_count_spin_);
+diff --git a/src/ui/views/scopehorizontalcontrolview.hpp b/src/ui/views/scopehorizontalcontrolview.hpp
+index b2565c0..3abb770 100644
+--- a/src/ui/views/scopehorizontalcontrolview.hpp
++++ b/src/ui/views/scopehorizontalcontrolview.hpp
+@@ -74,7 +74,9 @@ private:
+ 	shared_ptr<sv::devices::Configurable> configurable_;
+ 
+ 	ui::datatypes::UInt64Label *samplerate_label_;
++	ui::datatypes::UInt64ComboBox *samplerate_box_;
+ 	ui::datatypes::RationalComboBox *timebase_box_;
++	ui::datatypes::UInt64SpinBox *record_length_spin_;
+ 	ui::datatypes::UInt64ComboBox *buffer_size_box_;
+ 	ui::datatypes::BoolCheckBox *average_check_;
+ 	ui::datatypes::UInt64ComboBox *average_count_box_;
+diff --git a/src/ui/views/scopetriggercontrolview.cpp b/src/ui/views/scopetriggercontrolview.cpp
+index 32ec4b6..49a42ac 100644
+--- a/src/ui/views/scopetriggercontrolview.cpp
++++ b/src/ui/views/scopetriggercontrolview.cpp
+@@ -28,10 +28,12 @@
+ #include "src/settingsmanager.hpp"
+ #include "src/util.hpp"
+ #include "src/devices/basedevice.hpp"
++#include "src/data/properties/doubleproperty.hpp"
+ #include "src/devices/configurable.hpp"
+ #include "src/ui/datatypes/doublespinbox.hpp"
+ #include "src/ui/datatypes/stringcombobox.hpp"
+ 
++using std::dynamic_pointer_cast;
+ using std::shared_ptr;
+ using sv::devices::ConfigKey;
+ 
+@@ -77,7 +79,16 @@ void ScopeTriggerControlView::setup_ui()
+ 	// HPos
+ 	hpos_spin_ = new ui::datatypes::DoubleSpinBox(
+ 		configurable_->get_property(ConfigKey::HorizTriggerPos), true, true);
+-	layout->addRow(tr("Horiz. Pos"), hpos_spin_);
++	// Drivers that list 0..1 take the position as a fraction of the record.
++	auto hpos_prop = dynamic_pointer_cast<data::properties::DoubleProperty>(
++		configurable_->get_property(ConfigKey::HorizTriggerPos));
++	if (hpos_prop && hpos_prop->is_listable() && hpos_prop->max() <= 1) {
++		hpos_spin_->setSuffix("");
++		hpos_spin_->setToolTip(tr("Pre-trigger part of the record (0 to 1)"));
++		layout->addRow(tr("Pre-trigger"), hpos_spin_);
++	}
++	else
++		layout->addRow(tr("Horiz. Pos"), hpos_spin_);
+ 
+ 	this->central_widget_->setLayout(layout);
+ }
+diff --git a/src/ui/views/scopeverticalcontrolview.cpp b/src/ui/views/scopeverticalcontrolview.cpp
+index 3e16265..a3147f0 100644
+--- a/src/ui/views/scopeverticalcontrolview.cpp
++++ b/src/ui/views/scopeverticalcontrolview.cpp
+@@ -62,29 +62,39 @@ void ScopeVerticalControlView::setup_ui()
+ 	QFormLayout *layout = new QFormLayout();
+ 
+ 	// Enable channel
+-	enable_check_ = new ui::datatypes::BoolCheckBox(
+-		configurable_->get_property(ConfigKey::Enabled), true, true);
+-	layout->addRow(tr("Enable"), enable_check_);
++	enable_check_ = nullptr;
++	if (auto prop = configurable_->get_property(ConfigKey::Enabled)) {
++		enable_check_ = new ui::datatypes::BoolCheckBox(prop, true, true);
++		layout->addRow(tr("Enable"), enable_check_);
++	}
+ 
+ 	// VDiv
+-	vdiv_box_ = new ui::datatypes::RationalComboBox(
+-		configurable_->get_property(ConfigKey::VDiv), true, true);
+-	layout->addRow(tr("VDiv"), vdiv_box_);
++	vdiv_box_ = nullptr;
++	if (auto prop = configurable_->get_property(ConfigKey::VDiv)) {
++		vdiv_box_ = new ui::datatypes::RationalComboBox(prop, true, true);
++		layout->addRow(tr("VDiv"), vdiv_box_);
++	}
+ 
+ 	// Coupling
+-	coupling_box_ = new ui::datatypes::StringComboBox(
+-		configurable_->get_property(ConfigKey::Coupling), true, true);
+-	layout->addRow(tr("Coupling"), coupling_box_);
++	coupling_box_ = nullptr;
++	if (auto prop = configurable_->get_property(ConfigKey::Coupling)) {
++		coupling_box_ = new ui::datatypes::StringComboBox(prop, true, true);
++		layout->addRow(tr("Coupling"), coupling_box_);
++	}
+ 
+ 	// Filter
+-	filter_check_ = new ui::datatypes::BoolCheckBox(
+-		configurable_->get_property(ConfigKey::Filter), true, true);
+-	layout->addRow(tr("Filter"), filter_check_);
++	filter_check_ = nullptr;
++	if (auto prop = configurable_->get_property(ConfigKey::Filter)) {
++		filter_check_ = new ui::datatypes::BoolCheckBox(prop, true, true);
++		layout->addRow(tr("Filter"), filter_check_);
++	}
+ 
+ 	// Probe factor
+-	probe_factor_box_ = new ui::datatypes::UInt64ComboBox(
+-		configurable_->get_property(ConfigKey::ProbeFactor), true, true);
+-	layout->addRow(tr("Probe"), probe_factor_box_);
++	probe_factor_box_ = nullptr;
++	if (auto prop = configurable_->get_property(ConfigKey::ProbeFactor)) {
++		probe_factor_box_ = new ui::datatypes::UInt64ComboBox(prop, true, true);
++		layout->addRow(tr("Probe"), probe_factor_box_);
++	}
+ 
+ 	this->central_widget_->setLayout(layout);
+ }
+diff --git a/src/ui/views/viewhelper.cpp b/src/ui/views/viewhelper.cpp
+index 0426a61..c7f92fe 100644
+--- a/src/ui/views/viewhelper.cpp
++++ b/src/ui/views/viewhelper.cpp
+@@ -98,9 +98,7 @@ vector<BaseView *> get_views_for_configurable(Session &session,
+ 
+ 	// Vertical control for scopes
+ 	if (is_oscilloscope_device(device_type) &&
+-		(configurable->has_get_config(ConfigKey::Enabled) ||
+-		configurable->has_set_config(ConfigKey::Enabled) ||
+-		configurable->has_get_config(ConfigKey::VDiv) ||
++		(configurable->has_get_config(ConfigKey::VDiv) ||
+ 		configurable->has_set_config(ConfigKey::VDiv) ||
+ 		configurable->has_get_config(ConfigKey::Coupling) ||
+ 		configurable->has_set_config(ConfigKey::Coupling) ||
+@@ -125,7 +123,9 @@ vector<BaseView *> get_views_for_configurable(Session &session,
+ 	// Horizontal control for scopes
+ 	if (is_oscilloscope_device(device_type) &&
+ 		(configurable->has_get_config(ConfigKey::TimeBase) ||
+-		configurable->has_set_config(ConfigKey::TimeBase))) {
++		configurable->has_set_config(ConfigKey::TimeBase) ||
++		configurable->has_set_config(ConfigKey::Samplerate) ||
++		configurable->has_set_config(ConfigKey::LimitSamples))) {
+ 
+ 		views.push_back(new ScopeHorizontalControlView(session, configurable));
+ 	}
+-- 
+2.49.0
+

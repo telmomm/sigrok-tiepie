@@ -1,0 +1,1042 @@
+From e00a91c8084152305a9c34bf2763a92ba3edc8c9 Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Mon, 14 Dec 2026 18:56:49 +0100
+Subject: [PATCH 4/4] Oscilloscope: Continuous frames and a scope screen
+
+The oscilloscope tab had no plot. Add ScopePlotView, which shows the
+latest frame of all channels against the time from the trigger:
+
+ - Run / Single / Stop, autoscale of the voltage axis (otherwise the
+   axis follows the VDiv of the channels).
+ - Markers for the trigger point and the trigger level.
+ - Vpp, mean, RMS and frequency of each channel.
+ - Min/max decimation, so records of millions of samples stay fast.
+
+OscilloscopeDevice sets LIMIT_FRAMES to 0 (continuous) when the driver
+allows it and keeps only the latest frame per channel with its trigger
+position, instead of appending every frame to the time signals, so the
+memory use stays constant.
+
+The scope screen is not saved in the settings yet, so the tab always
+starts with the default layout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                     |   1 +
+ src/devices/hardwaredevice.hpp     |   3 +-
+ src/devices/oscilloscopedevice.cpp | 118 ++++++-
+ src/devices/oscilloscopedevice.hpp |  63 ++++
+ src/ui/tabs/oscilloscopetab.cpp    |  45 +--
+ src/ui/views/scopeplotview.cpp     | 504 +++++++++++++++++++++++++++++
+ src/ui/views/scopeplotview.hpp     | 112 +++++++
+ 7 files changed, 811 insertions(+), 35 deletions(-)
+ create mode 100644 src/ui/views/scopeplotview.cpp
+ create mode 100644 src/ui/views/scopeplotview.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7bc70bd..7660292 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -368,6 +368,7 @@ set(smuview_SOURCES
+ 	src/ui/views/powerpanelview.cpp
+ 	src/ui/views/generatorcontrolview.cpp
+ 	src/ui/views/scopehorizontalcontrolview.cpp
++	src/ui/views/scopeplotview.cpp
+ 	src/ui/views/scopetriggercontrolview.cpp
+ 	src/ui/views/scopeverticalcontrolview.cpp
+ 	src/ui/views/sequenceoutputview.cpp
+diff --git a/src/devices/hardwaredevice.hpp b/src/devices/hardwaredevice.hpp
+index 1f642bf..5ef262d 100644
+--- a/src/devices/hardwaredevice.hpp
++++ b/src/devices/hardwaredevice.hpp
+@@ -99,10 +99,11 @@ protected:
+ 	void feed_in_logic(shared_ptr<sigrok::Logic> sr_logic) override;
+ 	void feed_in_analog(shared_ptr<sigrok::Analog> sr_analog) override;
+ 
++	shared_ptr<data::properties::UInt64Property> samplerate_prop_;
++
+ private:
+ 	double frame_start_timestamp_;
+ 	uint64_t cur_samplerate_;
+-	shared_ptr<data::properties::UInt64Property> samplerate_prop_;
+ 
+ };
+ 
+diff --git a/src/devices/oscilloscopedevice.cpp b/src/devices/oscilloscopedevice.cpp
+index 7902505..9997d11 100644
+--- a/src/devices/oscilloscopedevice.cpp
++++ b/src/devices/oscilloscopedevice.cpp
+@@ -2,6 +2,7 @@
+  * This file is part of the SmuView project.
+  *
+  * Copyright (C) 2019-2021 Frank Stettner <frank-stettner@gmx.net>
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
+  *
+  * This program is free software: you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License as published by
+@@ -18,6 +19,8 @@
+  */
+ 
+ #include <cassert>
++#include <memory>
++#include <mutex>
+ 
+ #include <QDebug>
+ 
+@@ -27,17 +30,24 @@
+ #include "src/channels/basechannel.hpp"
+ #include "src/channels/hardwarechannel.hpp"
+ #include "src/data/properties/baseproperty.hpp"
++#include "src/data/properties/uint64property.hpp"
+ #include "src/data/analogtimesignal.hpp"
+ #include "src/devices/configurable.hpp"
+ 
++using std::make_shared;
++
+ namespace sv {
+ namespace devices {
+ 
+ OscilloscopeDevice::OscilloscopeDevice(
+ 		const shared_ptr<sigrok::Context> sr_context,
+ 		shared_ptr<sigrok::HardwareDevice> sr_device) :
+-	HardwareDevice(sr_context, sr_device)
++	HardwareDevice(sr_context, sr_device),
++	trigger_seen_(false),
++	frame_count_(0),
++	run_mode_(ScopeRunMode::Run)
+ {
++	qRegisterMetaType<sv::devices::ScopeRunMode>("sv::devices::ScopeRunMode");
+ }
+ 
+ void OscilloscopeDevice::init_configurables()
+@@ -60,6 +70,20 @@ void OscilloscopeDevice::init_configurables()
+ 				vdiv_property.get(), &data::properties::BaseProperty::list_config);
+ 		}
+ 	}
++
++	// SmuView keeps the session running: ask the driver for frames until
++	// the device is closed, instead of a fixed number of them.
++	try {
++		if (sr_device_->config_check(sigrok::ConfigKey::LIMIT_FRAMES,
++				sigrok::Capability::SET)) {
++			sr_device_->config_set(sigrok::ConfigKey::LIMIT_FRAMES,
++				Glib::Variant<guint64>::create(0));
++		}
++	}
++	catch (const sigrok::Error &e) {
++		qWarning() << "OscilloscopeDevice: cannot set continuous frames:"
++			<< e.what();
++	}
+ }
+ 
+ void OscilloscopeDevice::init_channels()
+@@ -67,5 +91,97 @@ void OscilloscopeDevice::init_channels()
+ 	HardwareDevice::init_channels();
+ }
+ 
++shared_ptr<const ScopeFrame> OscilloscopeDevice::last_frame() const
++{
++	std::lock_guard<std::mutex> lock(frame_mutex_);
++	return frame_out_;
++}
++
++ScopeRunMode OscilloscopeDevice::run_mode() const
++{
++	return run_mode_;
++}
++
++void OscilloscopeDevice::set_run_mode(ScopeRunMode mode)
++{
++	run_mode_ = mode;
++	Q_EMIT run_mode_changed(mode);
++}
++
++void OscilloscopeDevice::feed_in_trigger()
++{
++	if (!frame_in_ || trigger_seen_)
++		return;
++	trigger_seen_ = true;
++	// The trigger sits between the pre- and the post-trigger samples.
++	size_t pre = 0;
++	if (!frame_in_->channel_names.empty())
++		pre = frame_in_->samples[frame_in_->channel_names.front()].size();
++	frame_in_->trigger_index = static_cast<int64_t>(pre);
++}
++
++void OscilloscopeDevice::feed_in_frame_begin()
++{
++	HardwareDevice::feed_in_frame_begin();
++
++	frame_in_ = make_shared<ScopeFrame>();
++	trigger_seen_ = false;
++	frame_in_->samplerate = samplerate_prop_ != nullptr
++		? samplerate_prop_->uint64_value() : 0;
++}
++
++void OscilloscopeDevice::feed_in_frame_end()
++{
++	HardwareDevice::feed_in_frame_end();
++
++	if (!frame_in_)
++		return;
++	frame_in_->number = ++frame_count_;
++	auto frame = frame_in_;
++	frame_in_.reset();
++
++	const ScopeRunMode mode = run_mode_;
++	if (mode == ScopeRunMode::Stop)
++		return;
++	{
++		std::lock_guard<std::mutex> lock(frame_mutex_);
++		frame_out_ = frame;
++	}
++	if (mode == ScopeRunMode::Single)
++		set_run_mode(ScopeRunMode::Stop);
++	Q_EMIT frame_ready();
++}
++
++void OscilloscopeDevice::feed_in_analog(shared_ptr<sigrok::Analog> sr_analog)
++{
++	// Without frames (another driver), fall back to the time signals.
++	if (!frame_in_) {
++		HardwareDevice::feed_in_analog(sr_analog);
++		return;
++	}
++
++	const size_t sample_count = sr_analog->num_samples();
++	if (sample_count == 0)
++		return;
++	const auto sr_channels = sr_analog->channels();
++	const size_t channel_count = sr_channels.size();
++
++	std::unique_ptr<float[]> data(new float[sample_count * channel_count]);
++	sr_analog->get_data_as_float(data.get());
++
++	for (size_t ch_idx = 0; ch_idx < channel_count; ch_idx++) {
++		const string name = sr_channels.at(ch_idx)->name();
++		auto it = frame_in_->samples.find(name);
++		if (it == frame_in_->samples.end()) {
++			frame_in_->channel_names.push_back(name);
++			it = frame_in_->samples.emplace(name, vector<float>()).first;
++		}
++		auto &dst = it->second;
++		dst.reserve(dst.size() + sample_count);
++		for (size_t i = 0; i < sample_count; i++)
++			dst.push_back(data[i * channel_count + ch_idx]);
++	}
++}
++
+ } // namespace devices
+ } // namespace sv
+diff --git a/src/devices/oscilloscopedevice.hpp b/src/devices/oscilloscopedevice.hpp
+index a887623..d793582 100644
+--- a/src/devices/oscilloscopedevice.hpp
++++ b/src/devices/oscilloscopedevice.hpp
+@@ -2,6 +2,7 @@
+  * This file is part of the SmuView project.
+  *
+  * Copyright (C) 2019-2026 Frank Stettner <frank-stettner@gmx.net>
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
+  *
+  * This program is free software: you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License as published by
+@@ -20,11 +21,20 @@
+ #ifndef DEVICES_OSCILLOSCOPEDEVICE_HPP
+ #define DEVICES_OSCILLOSCOPEDEVICE_HPP
+ 
++#include <atomic>
++#include <cstdint>
++#include <map>
+ #include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
+ 
+ #include "src/devices/hardwaredevice.hpp"
+ 
++using std::map;
+ using std::shared_ptr;
++using std::string;
++using std::vector;
+ 
+ namespace sigrok {
+ class Context;
+@@ -34,6 +44,33 @@ class HardwareDevice;
+ namespace sv {
+ namespace devices {
+ 
++/**
++ * One acquired scope record (frame).
++ */
++struct ScopeFrame
++{
++	/** Samples per channel, keyed by the channel name ("CH1", ...). */
++	map<string, vector<float>> samples;
++	/** Channel names in the order the driver sent them. */
++	vector<string> channel_names;
++	/** Sample rate the frame was taken with, in Hz (0 = unknown). */
++	uint64_t samplerate = 0;
++	/** Index of the trigger sample, or -1 if the frame was not triggered. */
++	int64_t trigger_index = -1;
++	/** Sequential number of the frame since the device was opened. */
++	uint64_t number = 0;
++};
++
++enum class ScopeRunMode
++{
++	/** Show every frame. */
++	Run,
++	/** Show the next frame, then stop. */
++	Single,
++	/** Ignore frames; the last one stays on screen. */
++	Stop,
++};
++
+ class OscilloscopeDevice : public HardwareDevice
+ {
+ 	Q_OBJECT
+@@ -43,10 +80,36 @@ public:
+ 		const shared_ptr<sigrok::Context> sr_context,
+ 		shared_ptr<sigrok::HardwareDevice> sr_device);
+ 
++	/** The latest complete frame, or nullptr. Thread safe. */
++	shared_ptr<const ScopeFrame> last_frame() const;
++	ScopeRunMode run_mode() const;
++	void set_run_mode(ScopeRunMode mode);
++
+ protected:
+ 	void init_configurables() override;
+ 	void init_channels() override;
+ 
++	void feed_in_trigger() override;
++	void feed_in_frame_begin() override;
++	void feed_in_frame_end() override;
++	void feed_in_analog(shared_ptr<sigrok::Analog> sr_analog) override;
++
++private:
++	/** Frame being received (session thread only). */
++	shared_ptr<ScopeFrame> frame_in_;
++	/** Samples received before the trigger marker, per frame. */
++	bool trigger_seen_;
++	uint64_t frame_count_;
++
++	mutable std::mutex frame_mutex_;
++	shared_ptr<const ScopeFrame> frame_out_;
++	std::atomic<ScopeRunMode> run_mode_;
++
++Q_SIGNALS:
++	/** A new frame is ready; emitted from the acquisition thread. */
++	void frame_ready();
++	void run_mode_changed(sv::devices::ScopeRunMode mode);
++
+ };
+ 
+ } // namespace devices
+diff --git a/src/ui/tabs/oscilloscopetab.cpp b/src/ui/tabs/oscilloscopetab.cpp
+index 613e8f5..bb2a3d5 100644
+--- a/src/ui/tabs/oscilloscopetab.cpp
++++ b/src/ui/tabs/oscilloscopetab.cpp
+@@ -26,6 +26,8 @@
+ #include <libsigrokcxx/libsigrokcxx.hpp>
+ 
+ #include "oscilloscopetab.hpp"
++#include "src/devices/oscilloscopedevice.hpp"
++#include "src/ui/views/scopeplotview.hpp"
+ #include "src/settingsmanager.hpp"
+ #include "src/channels/basechannel.hpp"
+ #include "src/data/analogtimesignal.hpp"
+@@ -37,6 +39,7 @@
+ #include "src/ui/views/scopetriggercontrolview.hpp"
+ #include "src/ui/views/viewhelper.hpp"
+ 
++using std::dynamic_pointer_cast;
+ using std::static_pointer_cast;
+ 
+ namespace sv {
+@@ -47,12 +50,9 @@ OscilloscopeTab::OscilloscopeTab(Session &session,
+ 		shared_ptr<sv::devices::HardwareDevice> device, QWidget *parent) :
+ 	DeviceTab(session, device, parent)
+ {
+-	if (SettingsManager::restore_settings() &&
+-			SettingsManager::has_device_settings(device)) {
+-		restore_settings();
+-	}
+-	else
+-		setup_ui();
++	// The scope screen is not part of the saved settings yet: always build
++	// the default layout.
++	setup_ui();
+ }
+ 
+ void OscilloscopeTab::setup_ui()
+@@ -72,33 +72,12 @@ void OscilloscopeTab::setup_ui()
+ 		}
+ 	}
+ 
+-	size_t added_channels = 0;
+-	//ui::views::TimePlotView *plot_view = NULL;
+-	for (const auto &chg_pair : device_->channel_group_map()) {
+-		/* TODO: for now, only the first two channles are displayed. */
+-		if (added_channels >= 2)
+-			break;
+-
+-		/* TODO: We assume, that every channel group has just one channel. */
+-		// Only get the first channel, and ignore the others
+-		auto channel = chg_pair.second.at(0);
+-		if (!channel)
+-			continue;
+-
+-		//shared_ptr<data::AnalogScopeSignal> signal; // TODO
+-		auto signal = static_pointer_cast<data::AnalogTimeSignal>(
+-			channel->current_signal());
+-		++added_channels;
+-
+-		// TODO: Voltage plot
+-		/*
+-		if (!plot_view) {
+-			plot_view = new ui::views::PlotView(session_, signal);
+-			add_view(plot_view, Qt::TopDockWidgetArea);
+-		}
+-		else
+-			plot_view->add_time_curve(signal);
+-		*/
++	// Scope screen with the latest frame of all channels
++	auto scope_device =
++		dynamic_pointer_cast<sv::devices::OscilloscopeDevice>(device_);
++	if (scope_device) {
++		auto *plot_view = new ui::views::ScopePlotView(session_, scope_device);
++		add_view(plot_view, Qt::TopDockWidgetArea);
+ 	}
+ }
+ 
+diff --git a/src/ui/views/scopeplotview.cpp b/src/ui/views/scopeplotview.cpp
+new file mode 100644
+index 0000000..7e6e962
+--- /dev/null
++++ b/src/ui/views/scopeplotview.cpp
+@@ -0,0 +1,504 @@
++/*
++ * This file is part of the SmuView project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <algorithm>
++#include <cmath>
++#include <limits>
++#include <memory>
++#include <vector>
++
++#include <QDateTime>
++#include <QHBoxLayout>
++#include <QPen>
++#include <QVBoxLayout>
++
++#include <qwt_plot.h>
++#include <qwt_plot_canvas.h>
++#include <qwt_plot_curve.h>
++#include <qwt_plot_grid.h>
++#include <qwt_plot_marker.h>
++#include <qwt_scale_div.h>
++#include <qwt_scale_engine.h>
++#include <qwt_text.h>
++
++#include "scopeplotview.hpp"
++#include "src/session.hpp"
++#include "src/util.hpp"
++#include "src/channels/basechannel.hpp"
++#include "src/data/datautil.hpp"
++#include "src/data/properties/baseproperty.hpp"
++#include "src/data/properties/doubleproperty.hpp"
++#include "src/data/properties/rationalproperty.hpp"
++#include "src/data/properties/stringproperty.hpp"
++#include "src/devices/configurable.hpp"
++#include "src/devices/oscilloscopedevice.hpp"
++
++using std::dynamic_pointer_cast;
++using std::vector;
++using sv::devices::ConfigKey;
++using sv::devices::ScopeFrame;
++using sv::devices::ScopeRunMode;
++
++namespace sv {
++namespace ui {
++namespace views {
++
++namespace {
++
++/** Divisions on the screen, as on a bench scope. */
++const int HORIZ_DIVS = 10;
++const int VERT_DIVS = 8;
++/** Points per curve after min/max decimation. */
++const size_t MAX_POINTS = 4000;
++
++const QColor channel_colors[] = {
++	QColor(0xf5, 0xd0, 0x2a),	// CH1: yellow
++	QColor(0x2a, 0xc8, 0xf5),	// CH2: cyan
++	QColor(0xf5, 0x5a, 0xc8),	// CH3: magenta
++	QColor(0x5a, 0xf5, 0x6e),	// CH4: green
++};
++
++/** Engineering prefix for a time span: scale factor and unit. */
++void time_unit(double span, double &factor, QString &unit)
++{
++	if (span >= 1) {
++		factor = 1; unit = "s";
++	} else if (span >= 1e-3) {
++		factor = 1e3; unit = "ms";
++	} else if (span >= 1e-6) {
++		factor = 1e6; unit = QString::fromUtf8("µs");
++	} else {
++		factor = 1e9; unit = "ns";
++	}
++}
++
++QString format_si(double value, const QString &unit, int digits = 4)
++{
++	const double a = std::fabs(value);
++	QString prefix;
++	double v = value;
++	if (a >= 1e6) {
++		v = value / 1e6; prefix = "M";
++	} else if (a >= 1e3) {
++		v = value / 1e3; prefix = "k";
++	} else if (a >= 1 || a == 0) {
++		prefix = "";
++	} else if (a >= 1e-3) {
++		v = value * 1e3; prefix = "m";
++	} else if (a >= 1e-6) {
++		v = value * 1e6; prefix = QString::fromUtf8("µ");
++	} else {
++		v = value * 1e9; prefix = "n";
++	}
++	return QString("%1 %2%3").arg(v, 0, 'g', digits).arg(prefix, unit);
++}
++
++struct Measurement
++{
++	double vmin, vmax, mean, rms, freq;
++};
++
++Measurement measure(const vector<float> &s, double samplerate)
++{
++	Measurement m { 0, 0, 0, 0, 0 };
++	if (s.empty())
++		return m;
++	double sum = 0, sum2 = 0;
++	float lo = s[0], hi = s[0];
++	for (float v : s) {
++		sum += v;
++		sum2 += static_cast<double>(v) * v;
++		lo = std::min(lo, v);
++		hi = std::max(hi, v);
++	}
++	m.vmin = lo;
++	m.vmax = hi;
++	m.mean = sum / s.size();
++	m.rms = std::sqrt(sum2 / s.size());
++
++	// Frequency from rising crossings of the mid level, with hysteresis.
++	const double mid = (hi + lo) / 2, hyst = (hi - lo) * 0.1;
++	if (samplerate <= 0 || hi - lo <= 0)
++		return m;
++	bool armed = false;
++	int64_t first = -1, last = -1;
++	size_t count = 0;
++	for (size_t i = 0; i < s.size(); i++) {
++		if (s[i] < mid - hyst) {
++			armed = true;
++		} else if (armed && s[i] > mid + hyst) {
++			armed = false;
++			if (first < 0)
++				first = static_cast<int64_t>(i);
++			else
++				count++;
++			last = static_cast<int64_t>(i);
++		}
++	}
++	if (count > 0 && last > first)
++		m.freq = samplerate * count / static_cast<double>(last - first);
++	return m;
++}
++
++} // namespace
++
++ScopePlotView::ScopePlotView(Session &session,
++		shared_ptr<sv::devices::OscilloscopeDevice> device,
++		QUuid uuid, QWidget *parent) :
++	BaseView(session, uuid, parent),
++	device_(device),
++	shown_frame_(0),
++	last_fps_time_(0),
++	last_fps_frame_(0),
++	fps_(0)
++{
++	id_ = "scopeplot:" + util::format_uuid(uuid_);
++
++	setup_ui();
++	setup_toolbar();
++
++	refresh_timer_ = new QTimer(this);
++	connect(refresh_timer_, &QTimer::timeout, this, &ScopePlotView::on_refresh);
++	refresh_timer_->start(30);
++	connect(device_.get(), &sv::devices::OscilloscopeDevice::run_mode_changed,
++		this, &ScopePlotView::on_run_mode_changed, Qt::QueuedConnection);
++	on_run_mode_changed();
++}
++
++QString ScopePlotView::title() const
++{
++	return tr("Scope") + " " + device_->short_name();
++}
++
++void ScopePlotView::setup_ui()
++{
++	auto *layout = new QVBoxLayout();
++	layout->setContentsMargins(2, 2, 2, 2);
++
++	plot_ = new QwtPlot();
++	plot_->setCanvasBackground(QColor(0x14, 0x16, 0x1a));
++	plot_->setAxisTitle(QwtPlot::yLeft, tr("Voltage (V)"));
++	plot_->setAxisTitle(QwtPlot::xBottom, tr("Time"));
++	plot_->setAutoReplot(false);
++	plot_->setMinimumHeight(300);
++
++	grid_ = new QwtPlotGrid();
++	grid_->setMajorPen(QPen(QColor(0x50, 0x55, 0x5c), 0, Qt::DotLine));
++	grid_->setMinorPen(QPen(QColor(0x2c, 0x30, 0x35), 0, Qt::DotLine));
++	grid_->enableXMin(false);
++	grid_->enableYMin(false);
++	grid_->attach(plot_);
++
++	trigger_time_marker_ = new QwtPlotMarker();
++	trigger_time_marker_->setLineStyle(QwtPlotMarker::VLine);
++	trigger_time_marker_->setLinePen(QPen(QColor(0xff, 0x80, 0x30), 1,
++		Qt::DashLine));
++	trigger_time_marker_->setXValue(0);
++	trigger_time_marker_->attach(plot_);
++	trigger_time_marker_->hide();
++
++	trigger_level_marker_ = new QwtPlotMarker();
++	trigger_level_marker_->setLineStyle(QwtPlotMarker::HLine);
++	trigger_level_marker_->setLinePen(QPen(QColor(0xff, 0x80, 0x30), 1,
++		Qt::DashLine));
++	trigger_level_marker_->attach(plot_);
++	trigger_level_marker_->hide();
++
++	layout->addWidget(plot_, 1);
++
++	measure_label_ = new QLabel();
++	measure_label_->setTextFormat(Qt::RichText);
++	measure_label_->setTextInteractionFlags(Qt::TextSelectableByMouse);
++	layout->addWidget(measure_label_);
++
++	this->central_widget_->setLayout(layout);
++}
++
++void ScopePlotView::setup_toolbar()
++{
++	toolbar_ = new QToolBar(tr("Scope Toolbar"));
++	toolbar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
++
++	run_action_ = new QAction(tr("Run"), this);
++	run_action_->setCheckable(true);
++	run_action_->setIcon(QIcon::fromTheme("media-playback-start",
++		QIcon(":/icons/media-playback-start.png")));
++	connect(run_action_, &QAction::triggered, this, [this]() {
++		device_->set_run_mode(ScopeRunMode::Run);
++	});
++	toolbar_->addAction(run_action_);
++
++	single_action_ = new QAction(tr("Single"), this);
++	single_action_->setCheckable(true);
++	single_action_->setIcon(QIcon::fromTheme("media-skip-forward",
++		QIcon(":/icons/media-skip-forward.png")));
++	connect(single_action_, &QAction::triggered, this, [this]() {
++		device_->set_run_mode(ScopeRunMode::Single);
++	});
++	toolbar_->addAction(single_action_);
++
++	stop_action_ = new QAction(tr("Stop"), this);
++	stop_action_->setCheckable(true);
++	stop_action_->setIcon(QIcon::fromTheme("media-playback-stop",
++		QIcon(":/icons/media-playback-stop.png")));
++	connect(stop_action_, &QAction::triggered, this, [this]() {
++		device_->set_run_mode(ScopeRunMode::Stop);
++	});
++	toolbar_->addAction(stop_action_);
++
++	toolbar_->addSeparator();
++	autoscale_action_ = new QAction(tr("Autoscale Y"), this);
++	autoscale_action_->setCheckable(true);
++	autoscale_action_->setToolTip(
++		tr("Scale the voltage axis to the signal instead of the input range"));
++	connect(autoscale_action_, &QAction::toggled, this, [this]() {
++		shown_frame_ = 0;	// Redraw the frame with the new scale.
++	});
++	toolbar_->addAction(autoscale_action_);
++
++	toolbar_->addSeparator();
++	status_label_ = new QLabel(tr("Waiting for data"));
++	toolbar_->addWidget(status_label_);
++
++	this->addToolBar(Qt::TopToolBarArea, toolbar_);
++}
++
++void ScopePlotView::on_run_mode_changed()
++{
++	const ScopeRunMode mode = device_->run_mode();
++	run_action_->setChecked(mode == ScopeRunMode::Run);
++	single_action_->setChecked(mode == ScopeRunMode::Single);
++	stop_action_->setChecked(mode == ScopeRunMode::Stop);
++}
++
++QwtPlotCurve *ScopePlotView::curve_for(const string &name, size_t index)
++{
++	const auto it = curves_.find(name);
++	if (it != curves_.end())
++		return it->second;
++
++	auto *curve = new QwtPlotCurve(QString::fromStdString(name));
++	curve->setPen(QPen(channel_colors[index % 4], 1));
++	curve->setRenderHint(QwtPlotItem::RenderAntialiased, false);
++	curve->setPaintAttribute(QwtPlotCurve::FilterPoints, true);
++	curve->attach(plot_);
++	curves_[name] = curve;
++	return curve;
++}
++
++/** Full scale (+/-) of a channel's input range, from its V/div. */
++double ScopePlotView::channel_range(const string &name) const
++{
++	const auto configurables = device_->configurable_map();
++	const auto it = configurables.find(name);
++	if (it == configurables.end() || !it->second)
++		return 0;
++	auto prop = dynamic_pointer_cast<data::properties::RationalProperty>(
++		it->second->get_property(ConfigKey::VDiv));
++	if (!prop || !prop->is_getable())
++		return 0;
++	const auto vdiv = prop->rational_value();
++	if (vdiv.second == 0)
++		return 0;
++	return static_cast<double>(vdiv.first) / vdiv.second * VERT_DIVS / 2;
++}
++
++/** Trigger level in volts and the trigger source; NaN without a trigger. */
++double ScopePlotView::trigger_level(string &source) const
++{
++	const auto configurables = device_->configurable_map();
++	const auto it = configurables.find("");
++	if (it == configurables.end() || !it->second)
++		return std::numeric_limits<double>::quiet_NaN();
++	auto src = it->second->get_property(ConfigKey::TriggerSource);
++	auto lvl = dynamic_pointer_cast<data::properties::DoubleProperty>(
++		it->second->get_property(ConfigKey::TriggerLevel));
++	if (!src || !lvl || !src->is_getable() || !lvl->is_getable())
++		return std::numeric_limits<double>::quiet_NaN();
++	source = src->value().toString().toStdString();
++	if (source.empty() || source == "none")
++		return std::numeric_limits<double>::quiet_NaN();
++	return lvl->double_value();
++}
++
++void ScopePlotView::on_refresh()
++{
++	auto frame = device_->last_frame();
++	if (!frame || frame->number == shown_frame_)
++		return;
++
++	const int64_t now = QDateTime::currentMSecsSinceEpoch();
++	if (last_fps_time_ == 0) {
++		last_fps_time_ = now;
++		last_fps_frame_ = frame->number;
++	} else if (now - last_fps_time_ >= 1000) {
++		fps_ = (frame->number - last_fps_frame_) * 1000.0 /
++			(now - last_fps_time_);
++		last_fps_time_ = now;
++		last_fps_frame_ = frame->number;
++	}
++
++	shown_frame_ = frame->number;
++	show_frame(*frame);
++}
++
++void ScopePlotView::show_frame(const ScopeFrame &frame)
++{
++	const double rate = frame.samplerate > 0
++		? static_cast<double>(frame.samplerate) : 1.0;
++	size_t length = 0;
++	for (const auto &name : frame.channel_names)
++		length = std::max(length, frame.samples.at(name).size());
++	if (length == 0)
++		return;
++
++	// Time axis: zero at the trigger, else at the first sample.
++	const int64_t t0_index = frame.trigger_index >= 0 ? frame.trigger_index : 0;
++	double t_start = -t0_index / rate;
++	double t_end = (static_cast<int64_t>(length) - t0_index) / rate;
++	// Keep the screen fixed to the configured record: the scope may have
++	// fewer pre-trigger samples than asked for, right after arming.
++	if (frame.trigger_index >= 0) {
++		const auto configurables = device_->configurable_map();
++		const auto it = configurables.find("");
++		if (it != configurables.end() && it->second) {
++			auto len_prop = it->second->get_property(ConfigKey::LimitSamples);
++			auto pos_prop = dynamic_pointer_cast<data::properties::DoubleProperty>(
++				it->second->get_property(ConfigKey::HorizTriggerPos));
++			if (len_prop && pos_prop && len_prop->is_getable() &&
++					pos_prop->is_getable() && pos_prop->is_listable() &&
++					pos_prop->max() <= 1) {
++				const double n = len_prop->value().toDouble();
++				const double pre = std::round(n * pos_prop->double_value());
++				if (n > 0) {
++					t_start = -pre / rate;
++					t_end = (n - pre) / rate;
++				}
++			}
++		}
++	}
++	double factor;
++	QString unit;
++	time_unit(t_end - t_start, factor, unit);
++
++	double range = 0, ymin = 0, ymax = 0;
++	bool first = true;
++	QStringList measurements;
++	for (auto &c : curves_)
++		c.second->hide();
++
++	size_t index = 0;
++	for (const auto &name : frame.channel_names) {
++		const auto &s = frame.samples.at(name);
++		auto *curve = curve_for(name, index);
++		const QColor color = channel_colors[index % 4];
++		++index;
++		if (s.empty())
++			continue;
++
++		// Min/max decimation keeps the peaks of long records.
++		QVector<QPointF> points;
++		const size_t n = s.size();
++		if (n <= MAX_POINTS) {
++			points.reserve(static_cast<int>(n));
++			for (size_t i = 0; i < n; i++)
++				points.append(QPointF(
++					(static_cast<double>(i) - t0_index) / rate * factor, s[i]));
++		} else {
++			const size_t bins = MAX_POINTS / 2;
++			points.reserve(static_cast<int>(2 * bins));
++			for (size_t b = 0; b < bins; b++) {
++				const size_t i0 = b * n / bins, i1 = (b + 1) * n / bins;
++				size_t imin = i0, imax = i0;
++				for (size_t i = i0 + 1; i < i1; i++) {
++					if (s[i] < s[imin])
++						imin = i;
++					if (s[i] > s[imax])
++						imax = i;
++				}
++				const size_t ia = std::min(imin, imax), ib = std::max(imin, imax);
++				points.append(QPointF(
++					(static_cast<double>(ia) - t0_index) / rate * factor, s[ia]));
++				points.append(QPointF(
++					(static_cast<double>(ib) - t0_index) / rate * factor, s[ib]));
++			}
++		}
++		curve->setSamples(points);
++		curve->show();
++
++		const Measurement m = measure(s, frame.samplerate);
++		if (first) {
++			ymin = m.vmin;
++			ymax = m.vmax;
++			first = false;
++		} else {
++			ymin = std::min(ymin, m.vmin);
++			ymax = std::max(ymax, m.vmax);
++		}
++		range = std::max(range, channel_range(name));
++
++		QString text = QString("<b style='color:%1'>%2</b> ")
++			.arg(color.darker(130).name(), QString::fromStdString(name));
++		text += tr("Vpp %1, Mean %2, RMS %3")
++			.arg(format_si(m.vmax - m.vmin, "V"), format_si(m.mean, "V"),
++				format_si(m.rms, "V"));
++		if (m.freq > 0)
++			text += tr(", Freq %1").arg(format_si(m.freq, "Hz", 6));
++		measurements << text;
++	}
++	measure_label_->setText(measurements.join("&nbsp;&nbsp;&nbsp;&nbsp;"));
++
++	// Voltage axis: the input range, or the signal with a margin.
++	if (autoscale_action_->isChecked() || range <= 0) {
++		const double span = std::max(ymax - ymin, 1e-3);
++		ymin -= span * 0.1;
++		ymax += span * 0.1;
++		plot_->setAxisAutoScale(QwtPlot::yLeft, false);
++		plot_->setAxisScale(QwtPlot::yLeft, ymin, ymax);
++	} else {
++		plot_->setAxisScale(QwtPlot::yLeft, -range, range, range / (VERT_DIVS / 2));
++	}
++
++	const double x0 = t_start * factor, x1 = t_end * factor;
++	plot_->setAxisMaxMajor(QwtPlot::xBottom, HORIZ_DIVS);
++	plot_->setAxisScale(QwtPlot::xBottom, x0, x1);
++	plot_->setAxisTitle(QwtPlot::xBottom,
++		frame.trigger_index >= 0
++			? tr("Time from trigger (%1)").arg(unit)
++			: tr("Time (%1)").arg(unit));
++
++	trigger_time_marker_->setVisible(frame.trigger_index >= 0);
++	string source;
++	const double level = trigger_level(source);
++	trigger_level_marker_->setVisible(!std::isnan(level));
++	if (!std::isnan(level))
++		trigger_level_marker_->setYValue(level);
++
++	status_label_->setText(tr("Frame %1  |  %2 samples @ %3  |  %4 frames/s")
++		.arg(frame.number)
++		.arg(length)
++		.arg(format_si(rate, "Sa/s"))
++		.arg(fps_, 0, 'f', 1));
++
++	plot_->replot();
++}
++
++} // namespace views
++} // namespace ui
++} // namespace sv
+diff --git a/src/ui/views/scopeplotview.hpp b/src/ui/views/scopeplotview.hpp
+new file mode 100644
+index 0000000..61027f7
+--- /dev/null
++++ b/src/ui/views/scopeplotview.hpp
+@@ -0,0 +1,112 @@
++/*
++ * This file is part of the SmuView project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef UI_VIEWS_SCOPEPLOTVIEW_HPP
++#define UI_VIEWS_SCOPEPLOTVIEW_HPP
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++
++#include <QAction>
++#include <QLabel>
++#include <QSettings>
++#include <QTimer>
++#include <QToolBar>
++#include <QUuid>
++
++#include "src/ui/views/baseview.hpp"
++
++using std::map;
++using std::shared_ptr;
++using std::string;
++
++class QwtPlot;
++class QwtPlotCurve;
++class QwtPlotGrid;
++class QwtPlotMarker;
++
++namespace sv {
++
++class Session;
++
++namespace devices {
++class BaseDevice;
++class OscilloscopeDevice;
++struct ScopeFrame;
++}
++
++namespace ui {
++namespace views {
++
++/**
++ * Oscilloscope screen: the latest frame of all channels against the time
++ * from the trigger, with Run / Single / Stop and basic measurements.
++ */
++class ScopePlotView : public BaseView
++{
++	Q_OBJECT
++
++public:
++	ScopePlotView(Session &session,
++		shared_ptr<sv::devices::OscilloscopeDevice> device,
++		QUuid uuid = QUuid(),
++		QWidget *parent = nullptr);
++
++	QString title() const override;
++
++private:
++	shared_ptr<sv::devices::OscilloscopeDevice> device_;
++	QwtPlot *plot_;
++	QwtPlotGrid *grid_;
++	QwtPlotMarker *trigger_time_marker_;
++	QwtPlotMarker *trigger_level_marker_;
++	map<string, QwtPlotCurve *> curves_;
++	QToolBar *toolbar_;
++	QAction *run_action_;
++	QAction *single_action_;
++	QAction *stop_action_;
++	QAction *autoscale_action_;
++	QLabel *status_label_;
++	QLabel *measure_label_;
++	QTimer *refresh_timer_;
++	uint64_t shown_frame_;
++	int64_t last_fps_time_;
++	uint64_t last_fps_frame_;
++	double fps_;
++
++	void setup_ui();
++	void setup_toolbar();
++	QwtPlotCurve *curve_for(const string &name, size_t index);
++	double channel_range(const string &name) const;
++	double trigger_level(string &source) const;
++	void show_frame(const sv::devices::ScopeFrame &frame);
++
++private Q_SLOTS:
++	void on_refresh();
++	void on_run_mode_changed();
++
++};
++
++} // namespace views
++} // namespace ui
++} // namespace sv
++
++#endif // UI_VIEWS_SCOPEPLOTVIEW_HPP
+-- 
+2.49.0
+

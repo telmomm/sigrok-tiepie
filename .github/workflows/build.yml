@@ -2,7 +2,8 @@ name: build
 
 # Builds libsigrok + sigrok-cli with the tiepie-hs5 driver patches on macOS
 # (Apple Silicon) and Linux, runs the repository tests, and publishes the
-# binaries as a release when a v* tag is pushed.
+# binaries as a release when a v* tag is pushed. On tags and manual runs it
+# also builds the SmuView installer (DMG) for macOS.
 #
 # TiePie firmware is never part of the build or the release: users extract it
 # from their own SDK copy with research/tiepie_sdk_fw_extract.py.
@@ -64,9 +65,29 @@ jobs:
           name: sigrok-tiepie-hs5-${{ matrix.name }}
           path: sigrok-tiepie-hs5-${{ matrix.name }}.tar.gz
 
+  smuview-dmg:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          brew install automake autoconf-archive libtool pkgconf glib libzip \
+            libusb glibmm@2.66 libsigc++@2 cmake qt@5 qwt-qt5 boost wget
+
+      - name: Build SmuView DMG
+        run: smuview/macos/build_dmg.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smuview-tiepie-macos-arm64
+          path: dist/*.dmg
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, smuview-dmg]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -79,6 +100,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.dmg \
             --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes \
             --title "$GITHUB_REF_NAME (experimental)"

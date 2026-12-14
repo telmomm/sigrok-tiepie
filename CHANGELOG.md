@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- macOS installer for SmuView (`smuview/macos/build_dmg.sh`, also built by
+  CI for releases): self-contained `SmuView-…-tiepie-arm64.dmg` with
+  libsigrok and Python, without firmware; opens the HS5 when started from
+  Finder.
+- `upstream/`: patch series and pull request texts for libsigrok
+  (`tiepie-hs5` only), sigrok-util (`sigrok-fwextract-tiepie-hs5`) and
+  SmuView.
 - SmuView for TiePie (`smuview/`): patches for SmuView with a scope screen
   (latest record of each channel against the time from the trigger,
   Run / Single / Stop, autoscale, Vpp / mean / RMS / frequency), a generator
