@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build libsigrok with the tiepie-hs5 driver patches, plus sigrok-cli.
+# Build libsigrok with the tiepie-hs5 and tiepie-sdk driver patches, plus sigrok-cli.
 #
 # Clones upstream at the pinned commits, applies driver/libsigrok/*.patch and
 # installs into PREFIX (default: build/prefix). Used locally and by CI.
@@ -38,10 +38,12 @@ cd "$WORK/libsigrok"
 	--disable-python --disable-ruby
 make -s -j"$JOBS"
 make -s install
-if ! grep -q 'HAVE_HW_TIEPIE_HS5 1' config.h; then
-	echo "tiepie-hs5 driver was not enabled by configure" >&2
-	exit 1
-fi
+for drv in TIEPIE_HS5 TIEPIE_SDK; do
+	if ! grep -q "HAVE_HW_$drv 1" config.h; then
+		echo "$drv driver was not enabled by configure" >&2
+		exit 1
+	fi
+done
 
 fetch sigrok-cli "$SIGROK_CLI_URL" "$SIGROK_CLI_COMMIT"
 cd "$WORK/sigrok-cli"
@@ -51,10 +53,13 @@ PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
 make -s -j"$JOBS"
 make -s install
 
-# Smoke test: the driver is registered (no hardware needed).
-LD_LIBRARY_PATH="$PREFIX/lib" DYLD_LIBRARY_PATH="$PREFIX/lib" \
-	"$PREFIX/bin/sigrok-cli" -L | grep -q '^  tiepie-hs5 ' || {
-	echo "tiepie-hs5 not listed by sigrok-cli -L" >&2
-	exit 1
-}
-echo "Built libsigrok + sigrok-cli with tiepie-hs5 into $PREFIX"
+# Smoke test: the drivers are registered (no hardware needed).
+drivers=$(LD_LIBRARY_PATH="$PREFIX/lib" DYLD_LIBRARY_PATH="$PREFIX/lib" \
+	"$PREFIX/bin/sigrok-cli" -L)
+for drv in tiepie-hs5 tiepie-sdk; do
+	printf '%s\n' "$drivers" | grep -q "^  $drv " || {
+		echo "$drv not listed by sigrok-cli -L" >&2
+		exit 1
+	}
+done
+echo "Built libsigrok + sigrok-cli with tiepie-hs5 and tiepie-sdk into $PREFIX"

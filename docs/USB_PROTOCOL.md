@@ -271,3 +271,77 @@ Pre-trigger/framing words before 809 and after the record are not decoded.
 
 **Timing.** Some configuration steps need settling time (the SDK pauses
 ~25 ms twice during configuration); without it the ADC data are corrupted.
+
+## Acquisition and generator (decoded and implemented, 2026-12-14)
+
+Derived by comparing SDK sessions that differ in one setting and validated
+through the `tiepie-hs5` driver with the HS5's generator looped back to both
+inputs (see [Project status](status.md)).
+
+**Clock.** I²C `0x70` is a Silicon Labs Si5338. The SDK programs it twice
+per configuration with the standard procedure: outputs off, LOL paused,
+63-register map, soft reset, 25 ms wait, lock check (register 218), FCAL
+copy (235–237 → 45–47), outputs on. The two passes differ only in
+MultiSynth0 (registers `0x33`/`0x36`): about 500 MHz first, then the 100 MHz
+ADC clock used for rates up to 100 MS/s. 200 and 500 MS/s use other Si5338
+values, another ADC-core map (FPGA `0x84`–`0x8b`) and another serial word
+(not implemented).
+
+**Arm command** (`05 02 …`, 63 bytes):
+
+| Bytes | Meaning |
+|---|---|
+| 2–5 | sample-clock divider n, rate = 100 MHz / (n + 1) |
+| 10–13 | post-trigger samples + 20 |
+| 19–35 | CH1 trigger block (17 bytes) |
+| 36–52 | CH2 trigger block |
+| 62 | `0f` for 12/14-bit, `1f` for 8-bit |
+
+Trigger block: `0d 21 kind`, two u16 thresholds, two u16 levels (raw ADC
+codes, little-endian), zeros. `kind` is `f0` rising (both thresholds level −
+hysteresis), `0f` falling (level + hysteresis), `3c` either (one of each). A
+disabled channel has `00 00 00` and `ff` × 8. The 16-bit mode sets FPGA
+register `0x04` to 5 (averaging).
+
+**Trigger timeout.** FPGA register `0x61`: automatic trigger after this many
+samples; `0x80000000` waits forever.
+
+**Record ring buffer.** For a record of N samples the ring has
+W = N + 1024 words rounded up to a multiple of 4 (register `0x93` = 2 W
+bytes, `0x5d` = W / 2); each channel read returns W words. After the
+data-ready event, FPGA register `0x02` holds a pointer counting down from
+2 W; bit 26 is set once it has wrapped. The trigger sample is at word
+`(2 W − k − pointer) mod W`, k = 7 after a trigger event and 6 after the
+automatic trigger. Register `0x01` names the source (`01` CH1, `10` CH2,
+`00` automatic). Before the first wrap (bit 26 clear and pointer ≥ W) only
+words from 24 on belong to this record, so the hardware can deliver fewer
+pre-trigger samples than requested; the SDK fills the rest with zeros. No
+hold-off field was found (arm bytes 14–17 and FPGA `0x69` have no effect).
+
+**Front-end.** I²C `0x21`/`0x22` (CH1/CH2), register 2: bit 7 DC coupling,
+attenuator `0x00`/`0x04`/`0x08` (×1, ×2, ×4) and decade `0x10`/`0x20`/`0x40`,
+giving ranges 0.2, 0.4, 0.8, 2, 4, 8, 20, 40, 80 V. Written first with the
+decade bits clear. I²C `0x09`/`0x0a`: offset DAC per range (calibration,
+stable between sessions). Serial command `24 02 0f aa 00 cc 2c a b ac 00 00
+6c c d ec 00 00`: two bit-reversed trim bytes per channel that follow the
+board temperature by about one count. Samples: `V = (raw − 32769.5) ·
+range / 32640` on every range, plus a gain correction of up to 1 % on the
+20–80 V ranges. I²C `0x4c`: temperature sensor (1/256 °C).
+
+**Generator.** FPGA register `0x47` is the generator control (`01`, `82` for
+upload, `80` running). Upload: command `09`, the buffer on EP `0x04`, then
+command `08`. Samples are 14-bit, left-aligned offset-binary, 16-bit
+little-endian, played at 240 MHz / (d + 1) with d in register `0x49`;
+registers `0x4d`/`0x51` hold the length and length − 1. Buffers shorter than
+1024 samples do not play correctly, so short periods are repeated. I²C
+`0x20` register 2 selects the output range (`06` 0.12 V, `05` 1.2 V, `04`
+12 V peak, `07` DC) and register 3 switches the output with 150/50/50 ms
+settling. I²C `0x1f` is a quad 12-bit DAC (`ch, value << 4`): channel 0
+offset (`0x7fb` − 160 per volt), channel 1 amplitude (≈ 24,500 / 2,906 /
+297 counts per peak volt on the three ranges), channels 2 and 3 trims. A
+block write to Si5338 register `0x98` and writes to `0x3f` re-align the
+generator clock. Stopping polls FPGA register `0x12`.
+
+**Not decoded yet.** The information block (which looks encrypted or
+compressed; it presumably holds the per-unit calibration) and the
+interleaved 200/500 MS/s mode.

@@ -102,3 +102,28 @@ TIEPIE_INCLUDE_DIR=/path/to/sdk/include sh tests/functional/test_sdk_experiment.
 
 Run this command from the repository root. Mock tests do not validate actual
 device behavior.
+
+## Parameter sweeps for protocol decoding
+
+`hs5-sdk-sweep` runs one block acquisition with every setting given as
+`key=value` (rate, length, pre-trigger, resolution, ranges, coupling,
+trigger source/kind/level/hysteresis, timeout, and generator waveform,
+frequency, amplitude, offset, symmetry). It uses the first HS5 found and
+never prints its serial number. `hs5-sdk-sweep info` lists the ranges,
+resolutions and limits that the SDK reports.
+
+`hs5_sdk_sweep.sh OUTDIR [GROUP...]` records one SDK session per variant
+with the root-free recorder (`research/libusb_record_preload.c`, built as
+`libusb_record_preload.so`). Each variant changes one setting from the
+baseline: 1 MS/s, 10,000 samples, 8 V DC, 0.1 s timeout, generator 1 kHz
+1 Vpp sine. Groups: `info range coupling length pre res rate trigger awg`.
+
+```sh
+make hs5-sdk-sweep
+./hs5_sdk_sweep.sh ~/hs5-sweep            # all groups, a few minutes
+./hs5_sdk_sweep.sh ~/hs5-sweep trigger     # one group
+```
+
+The generator output must be looped back to CH1 and CH2; the generator is
+switched off at the end of every run. Recordings (`*.usbrec`) are private
+USB data: keep them out of the repository.

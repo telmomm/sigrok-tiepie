@@ -1,9 +1,9 @@
 # Getting started
 
 !!! note
-    At this stage you can detect and initialize the HS5 with `sigrok-cli`.
-    Capturing (and therefore PulseView) needs acquisition support, which is
-    the next step; see [Project status](status.md).
+    This page covers the native `tiepie-hs5` driver. For other TiePie
+    instruments on Linux or Windows, see
+    [Using tiepie-sdk](#using-tiepie-sdk-linux-windows).
 
 ## 1. Get the binaries
 
@@ -94,6 +94,65 @@ tiepie-hs5: HS5 initialized (FPGA magic 0x47).
 
 The first open after power-up takes about 3 s (firmware upload and USB
 renumeration); later opens take about 0.6 s.
+
+## 4. Capture
+
+```sh
+# One block of 10,000 samples per channel at 1 MS/s, as CSV
+build/prefix/bin/sigrok-cli -d tiepie-hs5 --config samplerate=1000000 \
+  --frames 1 -O csv -o capture.csv
+
+# Five blocks at 10 MS/s with the built-in generator (10 kHz sine)
+build/prefix/bin/sigrok-cli -d tiepie-hs5 \
+  --config samplerate=10000000:enabled=1:pattern=sine:output_frequency=10000 \
+  --frames 5 -O csv -o capture.csv
+
+# 100,000 samples, rising-edge trigger on CH1 at 0.2 V, 20 % pre-trigger
+build/prefix/bin/sigrok-cli -d tiepie-hs5 \
+  --config limit_samples=100000:triggersource=CH1:triggerslope=r:triggerlevel=0.2:horiz_triggerpos=0.2 \
+  --frames 1 -O csv -o capture.csv
+
+# CH1 on the 0.8 V range (vdiv = range / 4), AC coupled
+build/prefix/bin/sigrok-cli -d tiepie-hs5 -g CH1 --config vdiv=200mV:coupling=AC \
+  --frames 1 -O csv -o capture.csv
+```
+
+| Option | Values |
+|---|---|
+| `samplerate` | 100 MHz / n: 1 kHz … 100 MHz (other values round to the nearest n) |
+| `limit_samples` | record length, 16 … 16,000,000 (default 10,000) |
+| `frames` | blocks to capture (0 = until stopped) |
+| `vdiv` (channel group) | range / 4: 50 mV … 20 V per division (ranges 0.2 … 80 V; default 8 V) |
+| `coupling` (channel group) | `DC` (default) or `AC` |
+| `triggersource` | `none` (automatic trigger after 0.1 s), `CH1`, `CH2` |
+| `triggerslope` | `r` rising, `f` falling, `e` either |
+| `triggerlevel` | volts |
+| `horiz_triggerpos` | pre-trigger fraction 0 … 1 |
+| `enabled`, `pattern`, `output_frequency`, `amplitude`, `offset`, `output_duty_cycle` | generator; see [Function generator](generator.md) |
+
+sigrok-cli applies `--config` to one channel group at a time (`-g`); other
+front-ends (PulseView, the libsigrok API) can set both groups and device
+options together. With a trigger source set, the driver waits for the
+trigger indefinitely; frames may hold fewer pre-trigger samples than
+requested when the trigger arrives right after arming.
+
+## Using tiepie-sdk (Linux, Windows)
+
+Install TiePie's library (Linux: the SDK package; it provides
+`libtiepie-hw.so.1`), then:
+
+```sh
+sigrok-cli -d tiepie-sdk --scan
+sigrok-cli -d tiepie-sdk --show
+sigrok-cli -d tiepie-sdk \
+  --config samplerate=10000000:limit_samples=100000:triggersource=CH1:triggerslope=r:triggerlevel=0 \
+  --frames 1 -O csv -o capture.csv
+sigrok-cli -d tiepie-sdk --channel-group CH1 --config vdiv=1V:coupling=AC ...
+```
+
+`vdiv` is the input range divided by 4 (the 8 V range is `vdiv=2V`).
+`TIEPIE_HW_LIBRARY=/path/to/libtiepie-hw.so.1` overrides the library location.
+No firmware extraction is needed: the library handles the instrument.
 
 ## Troubleshooting
 

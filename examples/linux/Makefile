@@ -10,7 +10,7 @@ LDLIBS += -ltiepie-hw
 
 .PHONY: all clean
 
-all: hs5-sdk-probe hs5-sdk-block hs5-sdk-experiment
+all: hs5-sdk-probe hs5-sdk-block hs5-sdk-experiment hs5-sdk-sweep
 
 hs5-sdk-probe: hs5_sdk_probe.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
@@ -21,5 +21,8 @@ hs5-sdk-block: hs5_sdk_block.c hs5_marker.h
 hs5-sdk-experiment: hs5_sdk_experiment.c hs5_marker.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
+hs5-sdk-sweep: hs5_sdk_sweep.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) $(LDLIBS) -lm -o $@
+
 clean:
-	rm -f hs5-sdk-probe hs5-sdk-block hs5-sdk-experiment
+	rm -f hs5-sdk-probe hs5-sdk-block hs5-sdk-experiment hs5-sdk-sweep

@@ -1,0 +1,1126 @@
+From cb2be84b682cce11aeffa696703d7897c9680efa Mon Sep 17 00:00:00 2001
+From: Telmo Miguel-Medina <tmiguel@ubu.es>
+Date: Sun, 13 Dec 2026 21:36:24 +0100
+Subject: [PATCH 3/3] tiepie-sdk: New driver for TiePie instruments via
+ libtiepie-hw
+
+Supports every oscilloscope the vendor library supports (Handyscope
+HS3/HS4/HS5/HS6, WiFiScope, ...) by loading libtiepie-hw at run time
+with dlopen()/LoadLibrary(). There is no build dependency and nothing
+from the vendor library is included; the driver declares the subset of
+its public C API it uses. If the library is not installed, scan()
+finds nothing. TiePie publishes the library for Linux and Windows only.
+
+Features: channels, ranges (as V/div, range / 4), AC/DC coupling,
+sample rate, record length, pre-trigger, edge trigger on any channel
+with level, frames, and the built-in generator (sine, square, triangle,
+DC, noise; frequency, amplitude, offset, duty cycle). Frames carry the
+valid pre-trigger samples and an SR_DF_TRIGGER marker after a trigger
+event.
+
+Tested with an HS5-530XM on Linux (libtiepie-hw 1.5.7): ranges,
+generator amplitude and offset, and trigger on both channels.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile.am                        |   6 +
+ configure.ac                       |   1 +
+ src/hardware/tiepie-sdk/api.c      | 549 +++++++++++++++++++++++++++++
+ src/hardware/tiepie-sdk/protocol.c | 347 ++++++++++++++++++
+ src/hardware/tiepie-sdk/protocol.h | 145 ++++++++
+ 5 files changed, 1048 insertions(+)
+ create mode 100644 src/hardware/tiepie-sdk/api.c
+ create mode 100644 src/hardware/tiepie-sdk/protocol.c
+ create mode 100644 src/hardware/tiepie-sdk/protocol.h
+
+diff --git a/Makefile.am b/Makefile.am
+index ca87e6e7..d08d144b 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -735,6 +735,12 @@ src_libdrivers_la_SOURCES += \
+ 	src/hardware/tiepie-hs5/protocol.c \
+ 	src/hardware/tiepie-hs5/api.c
+ endif
++if HW_TIEPIE_SDK
++src_libdrivers_la_SOURCES += \
++	src/hardware/tiepie-sdk/protocol.h \
++	src/hardware/tiepie-sdk/protocol.c \
++	src/hardware/tiepie-sdk/api.c
++endif
+ if HW_TONDAJ_SL_814
+ src_libdrivers_la_SOURCES += \
+ 	src/hardware/tondaj-sl-814/protocol.h \
+diff --git a/configure.ac b/configure.ac
+index 1490aead..bb201af9 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -390,6 +390,7 @@ SR_DRIVER([Sysclk SLA5032], [sysclk-sla5032], [libusb])
+ SR_DRIVER([Teleinfo], [teleinfo], [serial_comm])
+ SR_DRIVER([Testo], [testo], [libusb])
+ SR_DRIVER([TiePie HS5], [tiepie-hs5], [libusb])
++SR_DRIVER([TiePie SDK], [tiepie-sdk])
+ SR_DRIVER([Tondaj SL-814], [tondaj-sl-814], [serial_comm])
+ SR_DRIVER([UNI-T DMM], [uni-t-dmm], [libusb])
+ SR_DRIVER([UNI-T UT181A], [uni-t-ut181a], [serial_comm])
+diff --git a/src/hardware/tiepie-sdk/api.c b/src/hardware/tiepie-sdk/api.c
+new file mode 100644
+index 00000000..a9a7b5a4
+--- /dev/null
++++ b/src/hardware/tiepie-sdk/api.c
+@@ -0,0 +1,549 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <config.h>
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#include "protocol.h"
++
++static const uint32_t scanopts[] = { 0 };
++
++static const uint32_t drvopts[] = {
++	SR_CONF_OSCILLOSCOPE,
++	SR_CONF_SIGNAL_GENERATOR,
++};
++
++static const uint32_t devopts[] = {
++	SR_CONF_CONN | SR_CONF_GET,
++	SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_LIMIT_FRAMES | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_HORIZ_TRIGGERPOS | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_TRIGGER_SOURCE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_TRIGGER_SLOPE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_TRIGGER_LEVEL | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_ENABLED | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_PATTERN_MODE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_OUTPUT_FREQUENCY | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_AMPLITUDE | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_OFFSET | SR_CONF_GET | SR_CONF_SET,
++	SR_CONF_DUTY_CYCLE | SR_CONF_GET | SR_CONF_SET,
++};
++
++static const uint32_t devopts_cg[] = {
++	SR_CONF_VDIV | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_COUPLING | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++};
++
++static const char *trigger_slopes[] = { "r", "f", "e" };
++static const char *couplings[] = { "DC", "AC" };
++static const char *waveforms[] = {
++	[GEN_SINE] = "sine", [GEN_SQUARE] = "square",
++	[GEN_TRIANGLE] = "triangle", [GEN_DC] = "dc", [GEN_NOISE] = "noise",
++};
++
++/* V/div shown to sigrok clients: full-scale range (+/-) over 4 divisions. */
++#define DIVS_PER_RANGE	4
++
++static struct sr_dev_inst *probe_item(const struct tp_api *tp, tp_handle item)
++{
++	struct sr_dev_inst *sdi;
++	struct dev_context *devc;
++	struct sr_channel_group *cg;
++	struct sr_channel *ch;
++	char name[128] = "", chname[16];
++	uint32_t types;
++	tp_handle scp;
++	uint16_t i;
++
++	types = tp->item_get_types(item);
++	if (!(types & TP_DEVICETYPE_OSCILLOSCOPE))
++		return NULL;
++	tp->item_get_name(item, name, sizeof(name) - 1);
++	scp = tp->item_open_oscilloscope(item);
++	if (scp == TP_HANDLE_INVALID) {
++		sr_warn("Cannot open %s (in use?).", name);
++		return NULL;
++	}
++
++	devc = g_malloc0(sizeof(*devc));
++	devc->serial = tp->item_get_serial_number(item);
++	devc->has_gen = (types & TP_DEVICETYPE_GENERATOR) != 0;
++	devc->num_channels = MIN(tp->scp_get_channel_count(scp), MAX_CHANNELS);
++	devc->num_ranges = MIN(tp->ch_get_ranges(scp, 0, devc->ranges,
++		MAX_RANGES), MAX_RANGES);
++	devc->max_samplerate = tp->scp_get_sample_rate_max(scp);
++	devc->max_record_length = tp->scp_get_record_length_max(scp);
++	tp->object_close(scp);
++
++	devc->samplerate = SR_MHZ(1);
++	devc->record_length = 10000;
++	devc->limit_frames = 1;
++	devc->gen_waveform = GEN_SINE;
++	devc->gen_frequency = 1000;
++	devc->gen_vpp = 1.0;
++	devc->gen_duty = 50;
++	for (i = 0; i < devc->num_channels; i++)
++		devc->range[i] = 8;
++	devc->scp = devc->gen = TP_HANDLE_INVALID;
++
++	sdi = g_malloc0(sizeof(*sdi));
++	sdi->status = SR_ST_INACTIVE;
++	sdi->vendor = g_strdup("TiePie");
++	sdi->model = g_strdup(name);
++	sdi->serial_num = g_strdup_printf("%u", devc->serial);
++	sdi->connection_id = g_strdup_printf("sn%u", devc->serial);
++	sdi->inst_type = SR_INST_USER;
++	sdi->priv = devc;
++	for (i = 0; i < devc->num_channels; i++) {
++		snprintf(chname, sizeof(chname), "CH%u", i + 1);
++		ch = sr_channel_new(sdi, i, SR_CHANNEL_ANALOG, TRUE, chname);
++		cg = sr_channel_group_new(sdi, chname, NULL);
++		cg->channels = g_slist_append(cg->channels, ch);
++	}
++	sr_info("Found %s, %u channels, %g MS/s, generator: %s.", name,
++		devc->num_channels, devc->max_samplerate / 1e6,
++		devc->has_gen ? "yes" : "no");
++
++	return sdi;
++}
++
++static GSList *scan(struct sr_dev_driver *di, GSList *options)
++{
++	const struct tp_api *tp;
++	struct sr_dev_inst *sdi;
++	GSList *devices = NULL;
++	uint32_t i, count;
++	tp_handle item;
++
++	(void)options;
++
++	if (!(tp = tiepie_sdk_api()))
++		return NULL;
++	tp->devicelist_update();
++	count = tp->devicelist_get_count();
++	for (i = 0; i < count; i++) {
++		item = tp->devicelist_get_item_by_index(i);
++		if (item == TP_HANDLE_INVALID)
++			continue;
++		if ((sdi = probe_item(tp, item)))
++			devices = g_slist_append(devices, sdi);
++		tp->object_close(item);
++	}
++
++	return std_scan_complete(di, devices);
++}
++
++static int dev_open(struct sr_dev_inst *sdi)
++{
++	const struct tp_api *tp = tiepie_sdk_api();
++	struct dev_context *devc = sdi->priv;
++	uint32_t i, count;
++	tp_handle item;
++
++	if (!tp)
++		return SR_ERR;
++	tp->devicelist_update();
++	count = tp->devicelist_get_count();
++	for (i = 0; i < count; i++) {
++		item = tp->devicelist_get_item_by_index(i);
++		if (item == TP_HANDLE_INVALID)
++			continue;
++		if (tp->item_get_serial_number(item) == devc->serial) {
++			devc->scp = tp->item_open_oscilloscope(item);
++			if (devc->has_gen)
++				devc->gen = tp->item_open_generator(item);
++		}
++		tp->object_close(item);
++		if (devc->scp != TP_HANDLE_INVALID)
++			break;
++	}
++	if (devc->scp == TP_HANDLE_INVALID) {
++		sr_err("Unable to open the instrument.");
++		return SR_ERR;
++	}
++
++	return SR_OK;
++}
++
++static int dev_close(struct sr_dev_inst *sdi)
++{
++	const struct tp_api *tp = tiepie_sdk_api();
++	struct dev_context *devc = sdi->priv;
++
++	if (!tp)
++		return SR_ERR_BUG;
++	if (devc->gen != TP_HANDLE_INVALID) {
++		tp->gen_set_output_enable(devc->gen, 0);
++		tp->gen_stop(devc->gen);
++		tp->object_close(devc->gen);
++		devc->gen = TP_HANDLE_INVALID;
++	}
++	if (devc->scp != TP_HANDLE_INVALID) {
++		tp->object_close(devc->scp);
++		devc->scp = TP_HANDLE_INVALID;
++	}
++
++	return SR_OK;
++}
++
++static void clear_helper(struct dev_context *devc)
++{
++	unsigned int i;
++
++	for (i = 0; i < MAX_CHANNELS; i++)
++		g_free(devc->buf[i]);
++}
++
++static int dev_clear(const struct sr_dev_driver *di)
++{
++	return std_dev_clear_with_callback(di,
++		(std_dev_clear_callback)clear_helper);
++}
++
++static int cg_index(const struct sr_dev_inst *sdi,
++	const struct sr_channel_group *cg)
++{
++	struct sr_channel *ch;
++
++	if (!cg || !cg->channels)
++		return -1;
++	ch = cg->channels->data;
++	(void)sdi;
++
++	return ch->index;
++}
++
++static GVariant *vdiv_variant(double range)
++{
++	/* Exact for the 1-2-5 ranges TiePie uses: millivolts per division. */
++	uint64_t mv = (uint64_t)llround(range * 1000 / DIVS_PER_RANGE);
++
++	return g_variant_new("(tt)", mv, (uint64_t)1000);
++}
++
++static int config_get(uint32_t key, GVariant **data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	struct dev_context *devc;
++	int idx;
++
++	if (!sdi)
++		return SR_ERR_ARG;
++	devc = sdi->priv;
++	idx = cg_index(sdi, cg);
++
++	if (cg) {
++		if (idx < 0)
++			return SR_ERR_ARG;
++		switch (key) {
++		case SR_CONF_VDIV:
++			*data = vdiv_variant(devc->range[idx]);
++			return SR_OK;
++		case SR_CONF_COUPLING:
++			*data = g_variant_new_string(couplings[devc->ac[idx]]);
++			return SR_OK;
++		default:
++			return SR_ERR_NA;
++		}
++	}
++
++	switch (key) {
++	case SR_CONF_CONN:
++		*data = g_variant_new_string(sdi->connection_id);
++		break;
++	case SR_CONF_SAMPLERATE:
++		*data = g_variant_new_uint64(devc->samplerate);
++		break;
++	case SR_CONF_LIMIT_SAMPLES:
++		*data = g_variant_new_uint64(devc->record_length);
++		break;
++	case SR_CONF_LIMIT_FRAMES:
++		*data = g_variant_new_uint64(devc->limit_frames);
++		break;
++	case SR_CONF_HORIZ_TRIGGERPOS:
++		*data = g_variant_new_double(devc->pretrigger);
++		break;
++	case SR_CONF_TRIGGER_SOURCE:
++		if (devc->trigger_source)
++			*data = g_variant_new_take_string(g_strdup_printf("CH%d",
++				devc->trigger_source));
++		else
++			*data = g_variant_new_string("none");
++		break;
++	case SR_CONF_TRIGGER_SLOPE:
++		*data = g_variant_new_string(trigger_slopes[devc->trigger_slope]);
++		break;
++	case SR_CONF_TRIGGER_LEVEL:
++		*data = g_variant_new_double(devc->trigger_level);
++		break;
++	case SR_CONF_ENABLED:
++		*data = g_variant_new_boolean(devc->gen_enabled);
++		break;
++	case SR_CONF_PATTERN_MODE:
++		*data = g_variant_new_string(waveforms[devc->gen_waveform]);
++		break;
++	case SR_CONF_OUTPUT_FREQUENCY:
++		*data = g_variant_new_double(devc->gen_frequency);
++		break;
++	case SR_CONF_AMPLITUDE:
++		*data = g_variant_new_double(devc->gen_vpp);
++		break;
++	case SR_CONF_OFFSET:
++		*data = g_variant_new_double(devc->gen_offset);
++		break;
++	case SR_CONF_DUTY_CYCLE:
++		*data = g_variant_new_double(devc->gen_duty);
++		break;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int gen_changed(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc = sdi->priv;
++
++	if (!devc->has_gen)
++		return SR_ERR_NA;
++	if (sdi->status != SR_ST_ACTIVE)
++		return SR_OK;
++
++	return tiepie_sdk_generator_apply(sdi);
++}
++
++static int config_set(uint32_t key, GVariant *data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	struct dev_context *devc = sdi->priv;
++	const char *s;
++	uint64_t p, q;
++	double d;
++	int idx = cg_index(sdi, cg), i;
++
++	if (cg) {
++		if (idx < 0)
++			return SR_ERR_ARG;
++		switch (key) {
++		case SR_CONF_VDIV:
++			g_variant_get(data, "(tt)", &p, &q);
++			devc->range[idx] = (double)p / q * DIVS_PER_RANGE;
++			return SR_OK;
++		case SR_CONF_COUPLING:
++			if ((i = std_str_idx(data, ARRAY_AND_SIZE(couplings))) < 0)
++				return SR_ERR_ARG;
++			devc->ac[idx] = i == 1;
++			return SR_OK;
++		default:
++			return SR_ERR_NA;
++		}
++	}
++
++	switch (key) {
++	case SR_CONF_SAMPLERATE:
++		devc->samplerate = g_variant_get_uint64(data);
++		break;
++	case SR_CONF_LIMIT_SAMPLES:
++		p = g_variant_get_uint64(data);
++		if (!p || p > devc->max_record_length)
++			return SR_ERR_ARG;
++		devc->record_length = p;
++		break;
++	case SR_CONF_LIMIT_FRAMES:
++		devc->limit_frames = g_variant_get_uint64(data);
++		break;
++	case SR_CONF_HORIZ_TRIGGERPOS:
++		d = g_variant_get_double(data);
++		if (d < 0 || d > 1)
++			return SR_ERR_ARG;
++		devc->pretrigger = d;
++		break;
++	case SR_CONF_TRIGGER_SOURCE:
++		s = g_variant_get_string(data, NULL);
++		if (!g_ascii_strcasecmp(s, "none")) {
++			devc->trigger_source = 0;
++			break;
++		}
++		if (g_ascii_strncasecmp(s, "CH", 2) || (i = atoi(s + 2)) < 1 ||
++				i > devc->num_channels)
++			return SR_ERR_ARG;
++		devc->trigger_source = i;
++		break;
++	case SR_CONF_TRIGGER_SLOPE:
++		if ((i = std_str_idx(data, ARRAY_AND_SIZE(trigger_slopes))) < 0)
++			return SR_ERR_ARG;
++		devc->trigger_slope = i;
++		break;
++	case SR_CONF_TRIGGER_LEVEL:
++		devc->trigger_level = g_variant_get_double(data);
++		break;
++	case SR_CONF_ENABLED:
++		devc->gen_enabled = g_variant_get_boolean(data);
++		return gen_changed(sdi);
++	case SR_CONF_PATTERN_MODE:
++		if ((i = std_str_idx(data, ARRAY_AND_SIZE(waveforms))) < 0)
++			return SR_ERR_ARG;
++		devc->gen_waveform = i;
++		return devc->gen_enabled ? gen_changed(sdi) : SR_OK;
++	case SR_CONF_OUTPUT_FREQUENCY:
++		devc->gen_frequency = g_variant_get_double(data);
++		return devc->gen_enabled ? gen_changed(sdi) : SR_OK;
++	case SR_CONF_AMPLITUDE:
++		devc->gen_vpp = g_variant_get_double(data);
++		return devc->gen_enabled ? gen_changed(sdi) : SR_OK;
++	case SR_CONF_OFFSET:
++		devc->gen_offset = g_variant_get_double(data);
++		return devc->gen_enabled ? gen_changed(sdi) : SR_OK;
++	case SR_CONF_DUTY_CYCLE:
++		devc->gen_duty = g_variant_get_double(data);
++		return devc->gen_enabled ? gen_changed(sdi) : SR_OK;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int config_list(uint32_t key, GVariant **data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	struct dev_context *devc = sdi ? sdi->priv : NULL;
++	static const uint64_t steps[] = { 1, 2, 5 };
++	uint64_t rates[64], decade;
++	GVariantBuilder gvb;
++	char name[16];
++	unsigned int i, n;
++
++	if (key == SR_CONF_SCAN_OPTIONS || key == SR_CONF_DEVICE_OPTIONS) {
++		if (cg) {
++			if (key != SR_CONF_DEVICE_OPTIONS)
++				return SR_ERR_NA;
++			*data = std_gvar_array_u32(ARRAY_AND_SIZE(devopts_cg));
++			return SR_OK;
++		}
++		return STD_CONFIG_LIST(key, data, sdi, cg, scanopts, drvopts,
++			devopts);
++	}
++	if (!devc)
++		return SR_ERR_ARG;
++
++	switch (key) {
++	case SR_CONF_VDIV:
++		g_variant_builder_init(&gvb, G_VARIANT_TYPE_ARRAY);
++		for (i = 0; i < devc->num_ranges; i++)
++			g_variant_builder_add_value(&gvb,
++				vdiv_variant(devc->ranges[i]));
++		*data = g_variant_builder_end(&gvb);
++		break;
++	case SR_CONF_COUPLING:
++		*data = g_variant_new_strv(ARRAY_AND_SIZE(couplings));
++		break;
++	case SR_CONF_SAMPLERATE:
++		/* 1-2-5 steps up to the instrument's maximum. */
++		n = 0;
++		for (decade = 1; n < G_N_ELEMENTS(rates) && decade <= 10000000000ULL;
++				decade *= 10)
++			for (i = 0; i < 3 && n < G_N_ELEMENTS(rates); i++)
++				if (decade * steps[i] <= devc->max_samplerate)
++					rates[n++] = decade * steps[i];
++		*data = std_gvar_samplerates(rates, n);
++		break;
++	case SR_CONF_LIMIT_SAMPLES:
++		*data = std_gvar_tuple_u64(1, devc->max_record_length);
++		break;
++	case SR_CONF_TRIGGER_SOURCE:
++		g_variant_builder_init(&gvb, G_VARIANT_TYPE("as"));
++		g_variant_builder_add(&gvb, "s", "none");
++		for (i = 0; i < devc->num_channels; i++) {
++			snprintf(name, sizeof(name), "CH%u", i + 1);
++			g_variant_builder_add(&gvb, "s", name);
++		}
++		*data = g_variant_builder_end(&gvb);
++		break;
++	case SR_CONF_TRIGGER_SLOPE:
++		*data = g_variant_new_strv(ARRAY_AND_SIZE(trigger_slopes));
++		break;
++	case SR_CONF_PATTERN_MODE:
++		*data = g_variant_new_strv(ARRAY_AND_SIZE(waveforms));
++		break;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int dev_acquisition_start(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc = sdi->priv;
++	int ret;
++
++	if ((ret = tiepie_sdk_configure(sdi)) != SR_OK)
++		return ret;
++	if (devc->gen_enabled && (ret = tiepie_sdk_generator_apply(sdi)) != SR_OK)
++		return ret;
++	devc->num_frames = 0;
++	devc->running = FALSE;
++	devc->acquiring = TRUE;
++	std_session_send_df_header(sdi);
++	sr_session_source_add(sdi->session, -1, 0, 5,
++		tiepie_sdk_receive_data, (void *)sdi);
++
++	return SR_OK;
++}
++
++static int dev_acquisition_stop(struct sr_dev_inst *sdi)
++{
++	const struct tp_api *tp = tiepie_sdk_api();
++	struct dev_context *devc = sdi->priv;
++
++	if (!devc->acquiring)
++		return SR_OK;
++	devc->acquiring = FALSE;
++	if (devc->running && tp)
++		tp->scp_stop(devc->scp);
++	devc->running = FALSE;
++	sr_session_source_remove(sdi->session, -1);
++	std_session_send_df_end(sdi);
++
++	return SR_OK;
++}
++
++static struct sr_dev_driver tiepie_sdk_driver_info = {
++	.name = "tiepie-sdk",
++	.longname = "TiePie instruments (via libtiepie-hw)",
++	.api_version = 1,
++	.init = std_init,
++	.cleanup = std_cleanup,
++	.scan = scan,
++	.dev_list = std_dev_list,
++	.dev_clear = dev_clear,
++	.config_get = config_get,
++	.config_set = config_set,
++	.config_list = config_list,
++	.dev_open = dev_open,
++	.dev_close = dev_close,
++	.dev_acquisition_start = dev_acquisition_start,
++	.dev_acquisition_stop = dev_acquisition_stop,
++	.context = NULL,
++};
++SR_REGISTER_DEV_DRIVER(tiepie_sdk_driver_info);
+diff --git a/src/hardware/tiepie-sdk/protocol.c b/src/hardware/tiepie-sdk/protocol.c
+new file mode 100644
+index 00000000..a0eb6340
+--- /dev/null
++++ b/src/hardware/tiepie-sdk/protocol.c
+@@ -0,0 +1,347 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <config.h>
++#include <math.h>
++#include <string.h>
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++#include "protocol.h"
++
++#ifdef _WIN32
++#define TP_LIBRARY	"libtiepie-hw.dll"
++#else
++#define TP_LIBRARY	"libtiepie-hw.so.1"
++#endif
++
++static struct tp_api api;
++static gboolean api_loaded;
++
++static void *lookup(void *lib, const char *name)
++{
++#ifdef _WIN32
++	return (void *)GetProcAddress((HMODULE)lib, name);
++#else
++	return dlsym(lib, name);
++#endif
++}
++
++/* Load libtiepie-hw once; NULL if it is not installed. */
++SR_PRIV const struct tp_api *tiepie_sdk_api(void)
++{
++	static gboolean tried;
++	const char *path;
++	void *lib;
++
++	if (api_loaded || tried)
++		return api_loaded ? &api : NULL;
++	tried = TRUE;
++
++	path = g_getenv("TIEPIE_HW_LIBRARY");
++	if (!path)
++		path = TP_LIBRARY;
++#ifdef _WIN32
++	lib = (void *)LoadLibraryA(path);
++#else
++	lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
++#endif
++	if (!lib) {
++		sr_dbg("%s not available; TiePie SDK driver disabled.", path);
++		return NULL;
++	}
++
++#define SYM(field, name) \
++	if (!(*(void **)&api.field = lookup(lib, "tiepie_hw_" name))) { \
++		sr_err("%s lacks tiepie_hw_%s.", path, name); \
++		return NULL; \
++	}
++	SYM(init, "init");
++	SYM(fini, "fini");
++	SYM(is_initialized, "is_initialized");
++	SYM(get_last_status, "get_last_status");
++	SYM(devicelist_update, "devicelist_update");
++	SYM(devicelist_get_count, "devicelist_get_count");
++	SYM(devicelist_get_item_by_index, "devicelist_get_item_by_index");
++	SYM(item_get_name, "devicelistitem_get_name");
++	SYM(item_get_serial_number, "devicelistitem_get_serial_number");
++	SYM(item_get_types, "devicelistitem_get_types");
++	SYM(item_open_oscilloscope, "devicelistitem_open_oscilloscope");
++	SYM(item_open_generator, "devicelistitem_open_generator");
++	SYM(object_close, "object_close");
++	SYM(scp_get_channel_count, "oscilloscope_get_channel_count");
++	SYM(ch_get_ranges, "oscilloscope_channel_get_ranges");
++	SYM(ch_set_range, "oscilloscope_channel_set_range");
++	SYM(ch_set_coupling, "oscilloscope_channel_set_coupling");
++	SYM(ch_set_enabled, "oscilloscope_channel_set_enabled");
++	SYM(ch_trigger_set_enabled, "oscilloscope_channel_trigger_set_enabled");
++	SYM(ch_trigger_set_kind, "oscilloscope_channel_trigger_set_kind");
++	SYM(ch_trigger_set_level, "oscilloscope_channel_trigger_set_level");
++	SYM(scp_set_measure_mode, "oscilloscope_set_measure_mode");
++	SYM(scp_set_sample_rate, "oscilloscope_set_sample_rate");
++	SYM(scp_get_sample_rate_max, "oscilloscope_get_sample_rate_max");
++	SYM(scp_set_record_length, "oscilloscope_set_record_length");
++	SYM(scp_get_record_length_max, "oscilloscope_get_record_length_max");
++	SYM(scp_set_pre_sample_ratio, "oscilloscope_set_pre_sample_ratio");
++	SYM(scp_trigger_set_timeout, "oscilloscope_trigger_set_timeout");
++	SYM(scp_start, "oscilloscope_start");
++	SYM(scp_stop, "oscilloscope_stop");
++	SYM(scp_is_data_ready, "oscilloscope_is_data_ready");
++	SYM(scp_get_data, "oscilloscope_get_data");
++	SYM(scp_get_valid_pre_sample_count,
++		"oscilloscope_get_valid_pre_sample_count");
++	SYM(scp_is_timeout_triggered, "oscilloscope_is_timeout_triggered");
++	SYM(gen_set_signal_type, "generator_set_signal_type");
++	SYM(gen_set_frequency, "generator_set_frequency");
++	SYM(gen_set_amplitude, "generator_set_amplitude");
++	SYM(gen_set_offset, "generator_set_offset");
++	SYM(gen_set_symmetry, "generator_set_symmetry");
++	SYM(gen_set_mode, "generator_set_mode");
++	SYM(gen_set_output_enable, "generator_set_output_enable");
++	SYM(gen_start, "generator_start");
++	SYM(gen_stop, "generator_stop");
++#undef SYM
++
++	api.init();
++	if (!api.is_initialized()) {
++		sr_err("libtiepie-hw failed to initialize.");
++		return NULL;
++	}
++	api_loaded = TRUE;
++	sr_info("Using %s.", path);
++
++	return &api;
++}
++
++/* TRUE unless the last SDK call failed (clipped/modified values are fine). */
++SR_PRIV gboolean tiepie_sdk_ok(const char *what)
++{
++	int32_t st = api.get_last_status();
++
++	if (st >= 0) {
++		if (st > 0)
++			sr_dbg("%s: value adjusted by the SDK (status %d).", what, st);
++		return TRUE;
++	}
++	sr_err("%s failed (libtiepie-hw status %d).", what, st);
++
++	return FALSE;
++}
++
++#define TRY(call, what) do { (void)(call); \
++	if (!tiepie_sdk_ok(what)) return SR_ERR; } while (0)
++
++SR_PRIV int tiepie_sdk_configure(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc = sdi->priv;
++	tp_handle h = devc->scp;
++	double ratio, range;
++	uint64_t kind;
++	GSList *l;
++
++	TRY(api.scp_set_measure_mode(h, TP_MM_BLOCK), "Block mode");
++	for (l = sdi->channels; l; l = l->next) {
++		struct sr_channel *ch = l->data;
++		uint16_t i = ch->index;
++
++		TRY(api.ch_set_enabled(h, i, ch->enabled), "Channel enable");
++		TRY(api.ch_set_coupling(h, i, devc->ac[i] ? TP_CK_ACV : TP_CK_DCV),
++			"Coupling");
++		TRY(devc->range[i] = api.ch_set_range(h, i, devc->range[i]),
++			"Range");
++		TRY(api.ch_trigger_set_enabled(h, i,
++			devc->trigger_source == i + 1), "Trigger enable");
++	}
++	TRY(devc->samplerate = (uint64_t)api.scp_set_sample_rate(h,
++		devc->samplerate), "Sample rate");
++	TRY(devc->record_length = api.scp_set_record_length(h,
++		devc->record_length), "Record length");
++	TRY(api.scp_set_pre_sample_ratio(h, devc->pretrigger),
++		"Pre-trigger ratio");
++
++	if (devc->trigger_source) {
++		uint16_t i = devc->trigger_source - 1;
++
++		kind = devc->trigger_slope == 1 ? TP_TK_FALLINGEDGE :
++			devc->trigger_slope == 2 ? TP_TK_ANYEDGE : TP_TK_RISINGEDGE;
++		TRY(api.ch_trigger_set_kind(h, i, kind), "Trigger kind");
++		/* The SDK takes the level relative to the range: 0..1. */
++		range = devc->range[i];
++		ratio = CLAMP(0.5 + devc->trigger_level / (2 * range), 0.0, 1.0);
++		TRY(api.ch_trigger_set_level(h, i, 0, ratio), "Trigger level");
++		TRY(api.scp_trigger_set_timeout(h, TP_TO_INFINITY),
++			"Trigger timeout");
++	} else {
++		TRY(api.scp_trigger_set_timeout(h, 0.0), "Trigger timeout");
++	}
++
++	return SR_OK;
++}
++
++SR_PRIV int tiepie_sdk_generator_apply(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc = sdi->priv;
++	static const uint32_t types[] = {
++		[GEN_SINE] = TP_ST_SINE, [GEN_SQUARE] = TP_ST_SQUARE,
++		[GEN_TRIANGLE] = TP_ST_TRIANGLE, [GEN_DC] = TP_ST_DC,
++		[GEN_NOISE] = TP_ST_NOISE,
++	};
++	tp_handle g = devc->gen;
++
++	if (!devc->has_gen || g == TP_HANDLE_INVALID)
++		return SR_OK;
++	if (!devc->gen_enabled) {
++		TRY(api.gen_set_output_enable(g, 0), "Generator output");
++		(void)api.gen_stop(g);
++		return SR_OK;
++	}
++	TRY(api.gen_set_signal_type(g, types[devc->gen_waveform]),
++		"Generator waveform");
++	if (devc->gen_waveform != GEN_DC) {
++		if (devc->gen_waveform != GEN_NOISE)
++			TRY(api.gen_set_mode(g, TP_GM_CONTINUOUS), "Generator mode");
++		TRY(devc->gen_frequency = api.gen_set_frequency(g,
++			devc->gen_frequency), "Generator frequency");
++		TRY(devc->gen_vpp = 2 * api.gen_set_amplitude(g,
++			devc->gen_vpp / 2), "Generator amplitude");
++	}
++	if (devc->gen_waveform == GEN_SQUARE || devc->gen_waveform == GEN_TRIANGLE)
++		TRY(api.gen_set_symmetry(g, devc->gen_duty / 100.0),
++			"Generator symmetry");
++	TRY(devc->gen_offset = api.gen_set_offset(g, devc->gen_offset),
++		"Generator offset");
++	TRY(api.gen_set_output_enable(g, 1), "Generator output");
++	TRY(api.gen_start(g), "Generator start");
++
++	return SR_OK;
++}
++
++/* Samples [first, first + count) of every enabled channel. */
++static void send_samples(const struct sr_dev_inst *sdi, uint64_t first,
++	uint64_t count)
++{
++	struct dev_context *devc = sdi->priv;
++	struct sr_datafeed_packet packet;
++	struct sr_datafeed_analog analog;
++	struct sr_analog_encoding encoding;
++	struct sr_analog_meaning meaning;
++	struct sr_analog_spec spec;
++	GSList *l;
++
++	if (!count)
++		return;
++	for (l = sdi->channels; l; l = l->next) {
++		struct sr_channel *ch = l->data;
++
++		if (!ch->enabled)
++			continue;
++		sr_analog_init(&analog, &encoding, &meaning, &spec, 4);
++		analog.meaning->mq = SR_MQ_VOLTAGE;
++		analog.meaning->unit = SR_UNIT_VOLT;
++		analog.meaning->mqflags = 0;
++		analog.meaning->channels = g_slist_append(NULL, ch);
++		analog.num_samples = count;
++		analog.data = devc->buf[ch->index] + first;
++		packet.type = SR_DF_ANALOG;
++		packet.payload = &analog;
++		sr_session_send(sdi, &packet);
++		g_slist_free(analog.meaning->channels);
++	}
++}
++
++/*
++ * One frame: the valid pre-trigger samples (the instrument may trigger
++ * before the pre-trigger part is recorded), a trigger marker after a
++ * trigger event, then the post-trigger samples.
++ */
++static void send_frame(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc = sdi->priv;
++	struct sr_datafeed_packet packet;
++	uint64_t pre = (uint64_t)llround(devc->record_length * devc->pretrigger);
++	uint64_t valid = api.scp_get_valid_pre_sample_count(devc->scp);
++
++	pre = MIN(pre, devc->record_length);
++	valid = MIN(valid, pre);
++	std_session_send_df_frame_begin(sdi);
++	send_samples(sdi, pre - valid, valid);
++	if (devc->trigger_source && !api.scp_is_timeout_triggered(devc->scp)) {
++		packet.type = SR_DF_TRIGGER;
++		packet.payload = NULL;
++		sr_session_send(sdi, &packet);
++	}
++	send_samples(sdi, pre, devc->record_length - pre);
++	std_session_send_df_frame_end(sdi);
++}
++
++/* Non-blocking: start a block, then poll until the SDK has the data. */
++SR_PRIV int tiepie_sdk_receive_data(int fd, int revents, void *cb_data)
++{
++	struct sr_dev_inst *sdi = cb_data;
++	struct dev_context *devc;
++	void *buffers[MAX_CHANNELS];
++	GSList *l;
++	uint64_t got;
++
++	(void)fd;
++	(void)revents;
++
++	if (!sdi || !(devc = sdi->priv) || !devc->acquiring)
++		return TRUE;
++
++	if (!devc->running) {
++		api.scp_start(devc->scp);
++		if (!tiepie_sdk_ok("Start")) {
++			sr_dev_acquisition_stop(sdi);
++			return TRUE;
++		}
++		devc->running = TRUE;
++		return TRUE;
++	}
++	if (!api.scp_is_data_ready(devc->scp))
++		return TRUE;
++	devc->running = FALSE;
++
++	memset(buffers, 0, sizeof(buffers));
++	for (l = sdi->channels; l; l = l->next) {
++		struct sr_channel *ch = l->data;
++
++		if (ch->enabled) {
++			devc->buf[ch->index] = g_realloc(devc->buf[ch->index],
++				devc->record_length * sizeof(float));
++			buffers[ch->index] = devc->buf[ch->index];
++		}
++	}
++	got = api.scp_get_data(devc->scp, buffers, devc->num_channels, 0,
++		devc->record_length);
++	if (!tiepie_sdk_ok("Get data") || got != devc->record_length) {
++		sr_err("Got %" PRIu64 " of %" PRIu64 " samples.", got,
++			devc->record_length);
++		sr_dev_acquisition_stop(sdi);
++		return TRUE;
++	}
++	send_frame(sdi);
++	devc->num_frames++;
++	if (devc->limit_frames && devc->num_frames >= devc->limit_frames)
++		sr_dev_acquisition_stop(sdi);
++
++	return TRUE;
++}
+diff --git a/src/hardware/tiepie-sdk/protocol.h b/src/hardware/tiepie-sdk/protocol.h
+new file mode 100644
+index 00000000..e9c78024
+--- /dev/null
++++ b/src/hardware/tiepie-sdk/protocol.h
+@@ -0,0 +1,145 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Telmo Miguel-Medina <tmiguel@ubu.es>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef LIBSIGROK_HARDWARE_TIEPIE_SDK_PROTOCOL_H
++#define LIBSIGROK_HARDWARE_TIEPIE_SDK_PROTOCOL_H
++
++#include <stdint.h>
++#include <glib.h>
++#include <libsigrok/libsigrok.h>
++#include "libsigrok-internal.h"
++
++#define LOG_PREFIX "tiepie-sdk"
++
++/*
++ * TiePie instruments through the vendor's libtiepie-hw library, which is
++ * loaded at run time (Linux and Windows only; TiePie does not publish it for
++ * macOS). Nothing from the library is distributed with libsigrok: the types
++ * and constants below are the subset of its public C API that this driver
++ * uses.
++ */
++typedef uint32_t tp_handle;
++typedef uint8_t tp_bool;
++
++#define TP_HANDLE_INVALID		0
++#define TP_DEVICETYPE_OSCILLOSCOPE	0x01
++#define TP_DEVICETYPE_GENERATOR		0x02
++#define TP_MM_BLOCK			(1u << 1)
++#define TP_CK_DCV			(1ull << 0)
++#define TP_CK_ACV			(1ull << 1)
++#define TP_TK_RISINGEDGE		(1ull << 0)
++#define TP_TK_FALLINGEDGE		(1ull << 1)
++#define TP_TK_ANYEDGE			(1ull << 4)
++#define TP_ST_SINE			(1u << 0)
++#define TP_ST_TRIANGLE			(1u << 1)
++#define TP_ST_SQUARE			(1u << 2)
++#define TP_ST_DC			(1u << 3)
++#define TP_ST_NOISE			(1u << 4)
++#define TP_GM_CONTINUOUS		(1ull << 0)
++#define TP_TO_INFINITY			(-1.0)
++
++struct tp_api {
++	void (*init)(void);
++	void (*fini)(void);
++	tp_bool (*is_initialized)(void);
++	int32_t (*get_last_status)(void);
++	void (*devicelist_update)(void);
++	uint32_t (*devicelist_get_count)(void);
++	tp_handle (*devicelist_get_item_by_index)(uint32_t);
++	uint32_t (*item_get_name)(tp_handle, char *, uint32_t);
++	uint32_t (*item_get_serial_number)(tp_handle);
++	uint32_t (*item_get_types)(tp_handle);
++	tp_handle (*item_open_oscilloscope)(tp_handle);
++	tp_handle (*item_open_generator)(tp_handle);
++	void (*object_close)(tp_handle);
++	uint16_t (*scp_get_channel_count)(tp_handle);
++	uint32_t (*ch_get_ranges)(tp_handle, uint16_t, double *, uint32_t);
++	double (*ch_set_range)(tp_handle, uint16_t, double);
++	uint64_t (*ch_set_coupling)(tp_handle, uint16_t, uint64_t);
++	tp_bool (*ch_set_enabled)(tp_handle, uint16_t, tp_bool);
++	tp_bool (*ch_trigger_set_enabled)(tp_handle, uint16_t, tp_bool);
++	uint64_t (*ch_trigger_set_kind)(tp_handle, uint16_t, uint64_t);
++	double (*ch_trigger_set_level)(tp_handle, uint16_t, uint32_t, double);
++	uint32_t (*scp_set_measure_mode)(tp_handle, uint32_t);
++	double (*scp_set_sample_rate)(tp_handle, double);
++	double (*scp_get_sample_rate_max)(tp_handle);
++	uint64_t (*scp_set_record_length)(tp_handle, uint64_t);
++	uint64_t (*scp_get_record_length_max)(tp_handle);
++	double (*scp_set_pre_sample_ratio)(tp_handle, double);
++	double (*scp_trigger_set_timeout)(tp_handle, double);
++	tp_bool (*scp_start)(tp_handle);
++	tp_bool (*scp_stop)(tp_handle);
++	tp_bool (*scp_is_data_ready)(tp_handle);
++	uint64_t (*scp_get_data)(tp_handle, void **, uint16_t, uint64_t, uint64_t);
++	uint64_t (*scp_get_valid_pre_sample_count)(tp_handle);
++	tp_bool (*scp_is_timeout_triggered)(tp_handle);
++	uint32_t (*gen_set_signal_type)(tp_handle, uint32_t);
++	double (*gen_set_frequency)(tp_handle, double);
++	double (*gen_set_amplitude)(tp_handle, double);
++	double (*gen_set_offset)(tp_handle, double);
++	double (*gen_set_symmetry)(tp_handle, double);
++	uint64_t (*gen_set_mode)(tp_handle, uint64_t);
++	tp_bool (*gen_set_output_enable)(tp_handle, tp_bool);
++	tp_bool (*gen_start)(tp_handle);
++	tp_bool (*gen_stop)(tp_handle);
++};
++
++#define MAX_CHANNELS	8
++#define MAX_RANGES	32
++
++enum gen_waveform { GEN_SINE, GEN_SQUARE, GEN_TRIANGLE, GEN_DC, GEN_NOISE };
++
++struct dev_context {
++	uint32_t serial;
++	tp_handle scp, gen;
++	gboolean has_gen;
++	uint16_t num_channels;
++	double ranges[MAX_RANGES];
++	unsigned int num_ranges;
++	double max_samplerate;
++	uint64_t max_record_length;
++
++	/* Settings. */
++	uint64_t samplerate;
++	uint64_t record_length;
++	uint64_t limit_frames;
++	double pretrigger;		/* 0..1 */
++	int trigger_source;		/* 0 = none, else channel number */
++	int trigger_slope;		/* 0 rising, 1 falling, 2 either */
++	double trigger_level;		/* Volts */
++	double range[MAX_CHANNELS];
++	gboolean ac[MAX_CHANNELS];
++
++	gboolean gen_enabled;
++	enum gen_waveform gen_waveform;
++	double gen_frequency, gen_vpp, gen_offset, gen_duty;
++
++	/* Acquisition state. */
++	gboolean acquiring, running;
++	uint64_t num_frames;
++	float *buf[MAX_CHANNELS];
++};
++
++SR_PRIV const struct tp_api *tiepie_sdk_api(void);
++SR_PRIV gboolean tiepie_sdk_ok(const char *what);
++SR_PRIV int tiepie_sdk_configure(const struct sr_dev_inst *sdi);
++SR_PRIV int tiepie_sdk_generator_apply(const struct sr_dev_inst *sdi);
++SR_PRIV int tiepie_sdk_receive_data(int fd, int revents, void *cb_data);
++
++#endif
+-- 
+2.49.0
+

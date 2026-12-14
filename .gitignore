@@ -13,3 +13,4 @@
 *.replay
 __pycache__/
 /site/
+/examples/linux/hs5-sdk-sweep

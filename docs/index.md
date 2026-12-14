@@ -5,25 +5,27 @@ Open-source [sigrok](https://sigrok.org) / PulseView support for the
 primary target and Linux as the reference platform.
 
 TiePie publishes its `libtiepie-hw` SDK for Windows and Linux only. This
-project develops an independent, upstream-quality `libsigrok` driver,
-`tiepie-hs5`, so the HS5 can be used from **PulseView** and **sigrok-cli**
-without TiePie software running.
+project provides two `libsigrok` drivers:
+
+- **`tiepie-hs5`**: an independent, native driver for the HS5 that needs no
+  TiePie software and works on macOS;
+- **`tiepie-sdk`**: uses TiePie's library on Linux and Windows to support the
+  whole TiePie range.
 
 !!! warning "Experimental"
-    The driver detects, initializes and closes the HS5, including uploading
-    its firmware after power-up. **It cannot capture samples yet**
-    (next step). Acquisition itself has been proven on macOS with a
-    stand-alone replay tool; see [Project status](status.md).
+    The native driver supports ranges, coupling, record length, edge
+    trigger and the generator, with calibration recorded on one HS5-530XM
+    and sample rates up to 100 MS/s. See [Project status](status.md).
 
 ## At a glance
 
 | | |
 |---|---|
 | Instrument | Handyscope HS5-530XM tested; [other models](hardware-support.md) |
-| Platforms | macOS (Apple Silicon) tested; Linux built in CI |
-| Driver | `tiepie-hs5` patch series for libsigrok ([source](https://github.com/telmomm/sigrok-tiepie/tree/main/driver)) |
+| Platforms | macOS (Apple Silicon) and Linux tested; Windows via `tiepie-sdk` (untested) |
+| Drivers | `tiepie-hs5` and `tiepie-sdk`, a patch series for libsigrok ([source](https://github.com/telmomm/sigrok-tiepie/tree/main/driver)) |
 | Firmware | Extracted by you from TiePie's public Linux SDK ([how](firmware.md)) |
-| Generator (AWG) | Not supported by the driver ([details](generator.md)) |
+| Generator (AWG) | Supported by both drivers ([details](generator.md)) |
 | License | GPL-3.0-or-later |
 
 ## Where to go next

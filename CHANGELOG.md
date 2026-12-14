@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `tiepie-hs5`: two-channel block acquisition scaled to volts at 100 MHz / n
+  (1 kS/s – 100 MS/s); ranges 0.2 – 80 V and AC/DC coupling per channel;
+  record length 16 – 16,000,000 samples; edge trigger (rising, falling,
+  either) on CH1/CH2 with level and pre-trigger, trigger marker in the
+  stream. Validated on Linux and macOS against TiePie's SDK.
+- `tiepie-hs5`: built-in generator: sine, square, triangle, ramps, DC and
+  noise; 0.01 Hz – 30 MHz; amplitude up to 24 Vpp, offset ±12 V, duty cycle.
+- `tiepie-sdk`: new driver for any TiePie instrument through `libtiepie-hw`,
+  loaded at run time (Linux, Windows): ranges, coupling, sample rate, record
+  length, pre-trigger, edge trigger with marker, generator. Tested with an
+  HS5 on Linux.
+- `examples/linux/hs5_sdk_sweep.{c,sh}`: recorded SDK parameter sweeps for
+  protocol decoding.
+
 - `tiepie-hs5` libsigrok driver (patch series in `driver/`): FX2 firmware
   upload from a cold start, renumeration wait, FPGA configuration, device
   information block, FPGA magic check, clean close; channels CH1 and CH2.

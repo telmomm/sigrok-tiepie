@@ -28,10 +28,11 @@ independent, upstream-quality `libsigrok` driver so the HS5 works in
 running.
 
 > [!WARNING]
-> **Experimental.** The driver currently detects, initializes and closes the
-> HS5. **Acquisition is not implemented in the driver yet** yet,
-> so PulseView can list the device but cannot capture with it. Acquisition
-> has been proven on macOS with a stand-alone USB replay tool (see below).
+> **Experimental.** The native `tiepie-hs5` driver supports ranges, coupling,
+> record length, edge trigger and the full generator, but its calibration
+> values were recorded on one HS5-530XM: other units may read a few mV off
+> zero and up to about 1 % off in gain. Sample rates above 100 MS/s are not
+> supported yet.
 
 ## Highlights
 
@@ -40,9 +41,14 @@ running.
   signal measured on macOS matches TiePie's own SDK within **0.1 % (CH1)** and
   **0.5 % (CH2)** rms, with no measurable inter-channel phase error
   ([evidence](research/acquisition-tests/macos-replay-2026-12-13.md)).
-- **libsigrok driver `tiepie-hs5`**: firmware upload from a cold start,
-  renumeration, FPGA configuration and device identification through
-  `sigrok-cli`, in about 2.7 s.
+- **Native libsigrok driver `tiepie-hs5`** (macOS and Linux, no TiePie
+  software): firmware upload from a cold start, two-channel block
+  acquisition from 1 kS/s to 100 MS/s, ranges 0.2–80 V, AC/DC, records up
+  to 16 M samples, edge trigger with pre-trigger, and the built-in generator
+  (0.01 Hz–30 MHz, up to 24 Vpp, ±12 V offset). Every range matches TiePie's
+  SDK within 0.4 %; the trigger lands on the first sample past the level.
+- **`tiepie-sdk` driver** (Linux and Windows): every TiePie oscilloscope
+  supported by TiePie's `libtiepie-hw` library, loaded at run time.
 - **No proprietary code or firmware in this repository**: users extract the
   two required images from their own copy of TiePie's SDK, as with other
   sigrok drivers (`sigrok-fwextract-*`).
@@ -51,28 +57,33 @@ running.
 
 ## Project status
 
-| Feature | Status |
-|---|---|
-| Detection (`--scan`), firmware upload after power-up | ✅ Works on macOS |
-| Open / initialize (FPGA, information block) / close | ✅ Works on macOS |
-| Channels CH1 and CH2 listed | ✅ |
-| Block acquisition of both channels with scaled samples | ⏳ Next — proven with a stand-alone replay tool, not yet in the driver |
-| Ranges, sample rates, record length, trigger | ⏳ Planned |
-| PulseView capture | ⏳ Needs acquisition |
-| Linux | 🟡 Driver builds in CI; not yet run on hardware |
-| Function generator (AWG) | ❌ Not supported |
-| Submission to upstream sigrok | ⏳ Planned once acquisition is stable |
+| Feature | `tiepie-hs5` (native, HS5) | `tiepie-sdk` (via libtiepie-hw) |
+|---|---|---|
+| Platforms | macOS ✅ · Linux ✅ | Linux ✅ · Windows 🟡 untested |
+| Detection, firmware upload | ✅ | ✅ (by the SDK) |
+| Block acquisition, both channels, volts | ✅ | ✅ |
+| Sample rate | ✅ 100 MHz / n, 1 kS/s – 100 MS/s (⏳ 200/500 MS/s) | ✅ any SDK rate (up to 500 MS/s) |
+| Record length | ✅ 16 – 16,000,000 samples, frames | ✅ |
+| Input range / coupling | ✅ 0.2 – 80 V, AC/DC (one unit's calibration) | ✅ all ranges, AC/DC |
+| Trigger | ✅ edge (rising/falling/either) on CH1/CH2, level, pre-trigger | ✅ edge trigger, level, pre-trigger |
+| Resolution | 14-bit (⏳ 8/12/16-bit modes) | ✅ |
+| Generator | ✅ sine, square, triangle, ramps, DC, noise; 0.01 Hz – 30 MHz, amplitude, offset, duty cycle | ✅ sine, square, triangle, DC, noise; amplitude, offset, duty cycle |
+| Other TiePie models | ❌ | ✅ in principle (anything the SDK supports) |
 
-The function generator (AWG) of the HS5 is **not supported** by the driver;
-see [Function generator](https://telmomm.github.io/sigrok-tiepie/generator/).
+Pending for the native driver: per-unit calibration (the device's
+calibration block is not decoded), the interleaved 200/500 MS/s modes and the
+8/16-bit resolution modes. As with TiePie's SDK, the hardware can trigger
+before the pre-trigger part is recorded; frames then hold only the valid
+pre-trigger samples. See
+[project status](https://telmomm.github.io/sigrok-tiepie/status/).
 
 ## Supported hardware
 
-| Instrument | Status |
-|---|---|
-| **Handyscope HS5-530XM** (`0e36:001b`) | Tested — the only instrument verified so far |
-| Other HS5 variants | Same USB ID and very likely the same firmware path, but **untested**; the FPGA image may differ per variant |
-| Handyscope HS3, HS4, HS4 DIFF, HS6, HS6 DIFF, WiFiScope, other TiePie instruments | **Not supported** — different USB IDs, firmware and FPGA images |
+| Instrument | `tiepie-hs5` (native) | `tiepie-sdk` |
+|---|---|---|
+| **Handyscope HS5-530XM** | ✅ Tested on macOS and Linux | ✅ Tested on Linux |
+| Other HS5 variants | 🟡 Same USB ID, untested | 🟡 Should work |
+| HS3, HS4, HS4 DIFF, HS6, HS6 DIFF, WiFiScope, other TiePie instruments | ❌ Different hardware | 🟡 Should work wherever the SDK runs (Linux, Windows) |
 
 See [hardware support](https://telmomm.github.io/sigrok-tiepie/hardware-support/)
 for the reasoning and how to help add another model.
@@ -81,9 +92,9 @@ for the reasoning and how to help add another model.
 
 | Platform | Status |
 |---|---|
-| macOS 26, Apple Silicon | Primary target; driver and replay tested on hardware |
-| Linux x86-64 | Reference platform for USB captures; driver built in CI |
-| Windows | Not targeted yet |
+| macOS 26, Apple Silicon | `tiepie-hs5` tested on hardware |
+| Linux x86-64 (Ubuntu 24.04) | Both drivers tested on hardware |
+| Windows | `tiepie-sdk` written for it; not built or tested |
 
 ## Quick start
 
@@ -101,13 +112,11 @@ driver/build.sh                     # installs into build/prefix
 # 2. Extract the two firmware images from libtiepie-hw.so.1.5.7
 python3 research/tiepie_sdk_fw_extract.py /path/to/libtiepie-hw.so.1.5.7 ~/hs5-firmware
 
-# 3. Detect and open the HS5
+# 3. Capture both channels at 10 MS/s, with the built-in generator on
 export SIGROK_FIRMWARE_DIR=~/hs5-firmware DYLD_LIBRARY_PATH=$PWD/build/prefix/lib
-build/prefix/bin/sigrok-cli -d tiepie-hs5 --show
-```
-
-```text
-tiepie-hs5:conn=0.4 - TiePie Handyscope HS5 with 2 channels: CH1 CH2
+build/prefix/bin/sigrok-cli -d tiepie-hs5 \
+  --config samplerate=10000000:enabled=1:pattern=sine:output_frequency=10000 \
+  --frames 1 -O csv -o capture.csv
 ```
 
 Prebuilt archives for macOS (arm64) and Linux (x86-64) are attached to
@@ -119,11 +128,11 @@ include firmware. Full instructions:
 
 | Path | Contents |
 |---|---|
-| [`driver/`](driver/) | The `tiepie-hs5` libsigrok driver as a patch series, pinned upstream commits and `build.sh` |
+| [`driver/`](driver/) | The `tiepie-hs5` and `tiepie-sdk` libsigrok drivers as a patch series, pinned upstream commits and `build.sh` |
 | [`docs/`](docs/) | Documentation site (GitHub Pages) and USB protocol notes |
 | [`research/`](research/) | Evidence records and analysis tools: trace export/replay, libusb recorder, sample decoder, firmware extraction |
 | [`examples/macos/`](examples/macos/) | macOS USB tools: descriptor probe, FX2 firmware loader, replay |
-| [`examples/linux/`](examples/linux/) | Linux SDK reference programs (probe, block capture with optional AWG) |
+| [`examples/linux/`](examples/linux/) | Linux SDK reference programs (probe, block capture, recorded parameter sweeps) |
 | [`tests/`](tests/) | Unit and functional tests (run in CI) |
 
 ## How it works

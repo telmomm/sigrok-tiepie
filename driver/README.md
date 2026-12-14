@@ -1,6 +1,12 @@
-# tiepie-hs5 libsigrok driver
+# libsigrok drivers
 
-The driver is kept as a patch series against a pinned upstream libsigrok
+Two drivers are kept here:
+
+- `tiepie-hs5`: native USB driver for the Handyscope HS5 (macOS, Linux).
+- `tiepie-sdk`: any TiePie instrument through the vendor's `libtiepie-hw`,
+  loaded at run time (Linux, Windows).
+
+They are kept as a patch series against a pinned upstream libsigrok
 commit (`UPSTREAM`). This is the source of truth for the driver code and the
 format used for upstream submission.
 

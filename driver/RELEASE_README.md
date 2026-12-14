@@ -1,9 +1,13 @@
 # sigrok with the experimental TiePie HS5 driver
 
 This archive contains `libsigrok` and `sigrok-cli` built from upstream sigrok
-with the `tiepie-hs5` driver patches from this project. It is experimental:
-the driver detects, opens and closes a Handyscope HS5; acquisition is not yet
-implemented.
+with this project's driver patches. It is experimental.
+
+- `tiepie-hs5`: Handyscope HS5, native USB. Two-channel acquisition at
+  100 MHz / n (8 V range, 10,000 samples, automatic trigger) and the
+  built-in generator. Needs the two firmware images below.
+- `tiepie-sdk`: any TiePie instrument through TiePie's `libtiepie-hw`
+  library, which must be installed (Linux, Windows). No firmware needed.
 
 ## Firmware is not included
 
@@ -23,7 +27,7 @@ export SIGROK_FIRMWARE_DIR=~/hs5-firmware
 # macOS: needs Homebrew glib, libzip and libusb installed
 export DYLD_LIBRARY_PATH=$PWD/lib   # Linux: LD_LIBRARY_PATH=$PWD/lib
 bin/sigrok-cli -d tiepie-hs5 --scan
-bin/sigrok-cli -d tiepie-hs5 --show
+bin/sigrok-cli -d tiepie-hs5 --config samplerate=1000000 --frames 1 -O csv
 ```
 
 On Linux the user needs access to the USB device (e.g. the udev rule from
